@@ -1,8 +1,14 @@
-from fastapi import FastAPI
+import os
+from collections.abc import AsyncIterator
+from typing import Annotated
 
-from contracts.models import Exploration, GraphPatch
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Query
+
+from contracts.models import Exploration, GraphPatch, Source
 from research.example import ExampleEngine
 from .sources.fixture import EXAMPLES, FixtureSearch
+from .sources.zhihu import SearchError, ZhihuSearch
 
 app = FastAPI(title="Prism · 认知棱镜", version="0.1.0")
 
@@ -22,3 +28,20 @@ async def demo_patch() -> GraphPatch:
     snapshot = demo()
     assert snapshot.task is not None, "联调样例缺少任务"
     return await ExampleEngine().propose(snapshot, snapshot.task, FixtureSearch(), lambda: False)
+
+
+async def zhihu_search() -> AsyncIterator[ZhihuSearch]:
+    async with httpx.AsyncClient() as client:
+        yield ZhihuSearch(client, os.getenv("ZHIHU_ACCESS_SECRET", ""))
+
+
+@app.get("/api/v1/sources/zhihu", response_model=list[Source], summary="检索知乎站内材料")
+async def search_sources(
+    search: Annotated[ZhihuSearch, Depends(zhihu_search)],
+    query: Annotated[str, Query(min_length=1)],
+    limit: Annotated[int, Query(ge=1, le=10)] = 5,
+) -> list[Source]:
+    try:
+        return await search.search(query, limit=limit)
+    except SearchError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
