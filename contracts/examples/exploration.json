@@ -1,0 +1,21 @@
+{
+  "id": "demo-ai-learning",
+  "question": "高中生如何使用 AI 辅助学习？",
+  "conditions": {"学习目标": "独立解题", "使用方式": "先尝试，再看提示"},
+  "condition_version": 2,
+  "graph_version": 1,
+  "sources": [{
+    "id": "fixture:notes-01", "provider": "fixture", "title": "解题后的复盘", "author": null,
+    "url": null, "text": "我做完题再看提示，把遗漏的步骤补进错题本。", "text_scope": "excerpt"
+  }],
+  "nodes": [
+    {"id":"q1","kind":"question","text":"高中生如何使用 AI 辅助学习？","basis":"user_input","source_ids":[],"needs_review":false},
+    {"id":"c1","kind":"claim","text":"这位学习者在完成题目后用提示复盘。","basis":"source","source_ids":["fixture:notes-01"],"needs_review":false},
+    {"id":"p1","kind":"premise","text":"复盘时能发现遗漏，是否也能独立解出下一题？","basis":"inference","source_ids":["fixture:notes-01"],"needs_review":true}
+  ],
+  "edges": [
+    {"id":"e1","origin":"c1","target":"q1","kind":"addresses"},
+    {"id":"e2","origin":"p1","target":"c1","kind":"qualifies"}
+  ],
+  "task": {"id":"demo-task-02","query":"独立解题时，学生怎样使用提示？","condition_version":2,"status":"running"}
+}
