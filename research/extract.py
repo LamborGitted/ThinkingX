@@ -140,6 +140,8 @@ async def generate_validated[T](
     system_prompt: str,
     payload: dict[str, object],
     parse_result: Callable[[str], T],
+    *,
+    validate_result: Callable[[T], Awaitable[None]] | None = None,
 ) -> T:
     messages = [
         {"role": "system", "content": system_prompt},
@@ -147,7 +149,10 @@ async def generate_validated[T](
     ]
     for attempt in range(2):
         try:
-            return parse_result(await model(messages))
+            result = parse_result(await model(messages))
+            if validate_result is not None:
+                await validate_result(result)
+            return result
         except ValidationError:
             error = "返回内容不符合要求的 JSON 格式"
         except InvalidModelOutput as exc:

@@ -1,9 +1,10 @@
-"""C04/C05 dialogue boundary. B04 supplies the injectable DialogueEngine."""
+"""对话接口负责版本校验、B04 调用和问答保存。"""
 import logging
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import uuid4
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
@@ -11,15 +12,23 @@ from contracts.models import (
     DialogueReply, DialogueTurn, ErrorResponse, Exploration, SubmitDialogue,
 )
 from contracts.ports import DialogueEngine
+from research.dialogue import ModelDialogueEngine, validate_research_goal
+from research.extract import ChatCompletionsModel, ExtractionError, InvalidModelOutput
 from . import store
+from .explorations import client
 
 router = APIRouter(prefix="/api/v1/explorations")
 log = logging.getLogger(__name__)
 
 
-def get_dialogue_engine() -> DialogueEngine | None:
-    """B replaces this factory, or overrides this dependency at application startup."""
-    return None
+async def get_dialogue_engine(
+    http: Annotated[httpx.AsyncClient, Depends(client)],
+) -> DialogueEngine | None:
+    try:
+        model = ChatCompletionsModel.from_environment(http)
+    except ExtractionError:
+        return None
+    return ModelDialogueEngine(model)
 
 
 def check_context(snapshot: Exploration, request: SubmitDialogue) -> None:
@@ -47,7 +56,7 @@ def check_citations(snapshot: Exploration, reply: DialogueReply) -> None:
         409: {"model": ErrorResponse, "description": "条件或地图版本已变化；本次问答未保存"},
         422: {"model": ErrorResponse, "description": "请求格式错误、空消息或所选节点不存在"},
         502: {"model": ErrorResponse, "description": "B04 调用失败或结果不符合契约；本次问答未保存"},
-        503: {"model": ErrorResponse, "description": "B04 对话引擎尚未接入；本次问答未保存"},
+        503: {"model": ErrorResponse, "description": "未配置对话模型，本次问答未保存"},
     },
 )
 async def submit_dialogue(
@@ -58,7 +67,7 @@ async def submit_dialogue(
     snapshot = store.load(exploration_id)
     check_context(snapshot, body)
     if engine is None:
-        raise HTTPException(503, "B04 对话引擎尚未接入，请稍后重试")
+        raise HTTPException(503, "B04 对话引擎未配置，请检查服务端模型配置")
 
     # B may call remote models. Never hold a database transaction while awaiting it.
     try:
@@ -72,7 +81,8 @@ async def submit_dialogue(
         check_context(latest, body)
         try:
             reply = DialogueReply.model_validate(result)
-        except ValidationError:
+            validate_research_goal(reply, body.condition_version)
+        except (ValidationError, InvalidModelOutput):
             raise HTTPException(502, "对话引擎返回的结果不符合契约") from None
         check_citations(latest, reply)
         latest.dialogues.append(DialogueTurn(
