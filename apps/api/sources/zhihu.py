@@ -89,6 +89,8 @@ class ZhihuSearch:
             raise SearchError(503, "知乎鉴权失败，请检查服务端密钥与权限")
         if code == 30001:
             raise SearchError(429, "知乎搜索达到限额，请稍后再试")
+        if code == 30002:
+            raise SearchError(429, "知乎搜索配额已用尽，请在额度恢复后重试")
         if code == 10001:
             raise SearchError(422, "知乎拒绝了查询参数")
         if type(code) is not int or code != 0:

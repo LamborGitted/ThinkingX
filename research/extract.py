@@ -41,6 +41,10 @@ class ExtractionError(Exception):
 class InvalidModelOutput(Exception):
     """模型返回的内容无法解析，或其中的引用无法验证。"""
 
+    def __init__(self, message: str, *, retry_feedback: str = ""):
+        super().__init__(message)
+        self.retry_feedback = retry_feedback
+
 
 class Citation(WireModel):
     source_id: str
@@ -148,6 +152,7 @@ async def generate_validated[T](
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
     for attempt in range(2):
+        feedback = ""
         try:
             result = parse_result(await model(messages))
             if validate_result is not None:
@@ -157,10 +162,11 @@ async def generate_validated[T](
             error = "返回内容不符合要求的 JSON 格式"
         except InvalidModelOutput as exc:
             error = str(exc)
+            feedback = exc.retry_feedback
         if attempt == 0:
             messages = [
                 *messages,
-                {"role": "user", "content": f"上次输出校验失败（{error}），请按要求重输完整 JSON。"},
+                {"role": "user", "content": f"上次输出校验失败（{error}），请按要求重输完整 JSON。{feedback}"},
             ]
     raise ExtractionError(f"模型输出连续两次校验失败（{error}）")
 

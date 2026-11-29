@@ -412,7 +412,7 @@ def test_real_quote_cannot_support_an_invented_effect(model_api, recover):
     inflated = {
         **EXAMPLE["response"], "reply": "这段材料证明独立解题成绩翻倍。",
     }
-    rejected = {"unsupported_claims": ["独立解题成绩翻倍"]}
+    rejected = {"unsupported_claims": ["引用只描述错题复盘，没有测量独立解题成绩。"]}
     corrected = EXAMPLE["response"] if recover else inflated
     calls = script_model(inflated, rejected, corrected, SUPPORTED if recover else rejected)
 
@@ -426,7 +426,10 @@ def test_real_quote_cannot_support_an_invented_effect(model_api, recover):
     assert citation["source_id"] == inflated["citations"][0]["source_id"]
     assert citation["quote"] == inflated["citations"][0]["quote"]
     assert citation["passages"] == [SNAPSHOT.sources[0].text]
-    assert "缺少引用支持" in calls[2][-1]["content"]
+    correction = calls[2][-1]["content"]
+    assert "缺少引用支持" in correction
+    assert inflated["reply"] in correction
+    assert rejected["unsupported_claims"][0] in correction
     saved = client.get(PATH).json()["dialogues"]
     assert [turn["response"] for turn in saved] == ([EXAMPLE["response"]] if recover else [])
 
@@ -753,3 +756,29 @@ def test_truncated_permission_is_identified_by_field_in_generation_and_review(mo
     assert generation["conditions"] == review["conditions"]
     assert generation["condition_status"] == review["condition_status"]
     assert [turn["response"] for turn in client.get(PATH).json()["dialogues"]] == [corrected]
+
+
+@pytest.mark.parametrize("target_first", [True, False])
+def test_topic_question_prioritizes_relevant_source_before_budget(model_api, target_first):
+    client, script_model = model_api
+    original = SNAPSHOT.sources[0]
+    noise = [
+        original.model_copy(update={"id": f"noise{i}", "text": "访谈记录日期。" * 210})
+        for i in range(18)
+    ]
+    quote = "提示组和对照组的独立解题正确率分别为六成和七成。"
+    target = original.model_copy(update={"id": "comparison", "text": "观察统计。" * 285 + quote})
+    sources = [target, *noise] if target_first else [*noise, target]
+    store.update(SNAPSHOT.id, lambda snapshot: snapshot.sources.extend(sources))
+    answer = {
+        "reply": quote, "intent": "compare",
+        "citations": [{"source_id": target.id, "quote": quote}],
+    }
+    calls = script_model(answer, SUPPORTED)
+    response = client.post(PATH + "/dialogues", json={
+        **EXAMPLE["request"], "node_id": None, "message": "比较提示组和对照组的独立解题正确率",
+    })
+    assert response.status_code == 200
+    context = json.loads(calls[0][1]["content"])
+    assert context["sources"][0]["id"] == target.id
+    assert len(context["sources"]) < len(sources)
