@@ -4,6 +4,7 @@ import { gsap } from 'gsap'
 import { Draggable } from 'gsap/Draggable'
 import { InertiaPlugin } from 'gsap/InertiaPlugin'
 import type { components } from './api.generated'
+import SourceCard from './components/SourceCard.vue'
 
 gsap.registerPlugin(Draggable, InertiaPlugin)
 
@@ -57,6 +58,54 @@ const expandedNode = computed(() => snapshot.value?.nodes.find(node => node.id =
 const nodeById = computed(() => new Map((snapshot.value?.nodes ?? []).map(node => [node.id, node])))
 const sources = computed(() => snapshot.value?.sources.filter(source => selected.value?.source_ids.includes(source.id)) ?? [])
 const focusSources = computed(() => snapshot.value?.sources.filter(source => expandedNode.value?.source_ids.includes(source.id)) ?? [])
+
+// The same node can hold a paraphrase, a model inference, or the user's own input.
+// A03 needs that difference to be readable before any citation is opened.
+function provenanceFor(node: Node, cited: number) {
+  if (node.basis === 'source') {
+    return {
+      tone: 'source',
+      label: '来源概括',
+      title: '来源概括：作者原话被压缩成一句',
+      body: cited
+        ? `这条观点概括了 ${cited} 条原文材料。下面保留原句与链接，点开就能核对上下文。`
+        : '这条观点标记为来源概括，但没有引用材料；请回到检索结果核对。',
+    }
+  }
+  if (node.basis === 'inference') {
+    return {
+      tone: 'inference',
+      label: 'AI 推断',
+      title: node.needs_review ? 'AI 推断 · 待复查：不是作者原话' : 'AI 推断：不是作者原话',
+      body: cited
+        ? `模型依据 ${cited} 条材料推导出这条观点，仍可能偏离原意；请先看原文再决定是否采信。`
+        : '模型没有给出可核对的材料，请把这条观点当作待验证的假设。',
+    }
+  }
+  return {
+    tone: 'user_input',
+    label: '你的输入',
+    title: '你的输入：本轮探索的起点',
+    body: '这条内容来自问题或条件，不是检索结果，因此没有可追溯的原文链接。',
+  }
+}
+
+const provenance = computed(() => (selected.value ? provenanceFor(selected.value, sources.value.length) : null))
+const focusProvenance = computed(() => (expandedNode.value ? provenanceFor(expandedNode.value, focusSources.value.length) : null))
+
+const copyNotice = ref('')
+let copyTimer: number | undefined
+
+async function copySourceLink(url: string) {
+  try {
+    await navigator.clipboard.writeText(url)
+    copyNotice.value = '原文链接已复制'
+  } catch {
+    copyNotice.value = '浏览器拒绝了复制，请打开原文后手动复制'
+  }
+  window.clearTimeout(copyTimer)
+  copyTimer = window.setTimeout(() => { copyNotice.value = '' }, 2400)
+}
 
 const nodeLabels: Record<Node['basis'], string> = {
   user_input: '研究问题',
@@ -605,6 +654,7 @@ onBeforeUnmount(() => {
   focusTween?.kill()
   gsap.killTweensOf('.node-shell')
   document.body.style.overflow = ''
+  window.clearTimeout(copyTimer)
 })
 </script>
 
@@ -789,8 +839,9 @@ onBeforeUnmount(() => {
           <header class="panel-heading detail-heading">
             <div>
               <h2>观点依据</h2>
+              <p class="detail-sub">{{ nodeLabels[selected.basis] }} · {{ kindLabels[selected.kind] }}</p>
             </div>
-            <span class="node-index">{{ kindLabels[selected.kind] }}</span>
+            <span class="node-index">{{ sources.length }} 条引用</span>
           </header>
 
           <div class="detail-layer" :class="`detail-${selected.basis}`">
@@ -799,23 +850,24 @@ onBeforeUnmount(() => {
             <p v-if="selected.needs_review" class="review-note"><span></span>当前条件下需要复查</p>
           </div>
 
+          <section v-if="provenance" class="provenance" :class="`provenance-${provenance.tone}`" aria-label="这条观点的来源性质">
+            <p class="provenance-title">{{ provenance.title }}</p>
+            <p class="provenance-body">{{ provenance.body }}</p>
+          </section>
+
           <section class="source-section" aria-labelledby="source-title">
             <div class="source-heading">
               <h3 id="source-title">引用材料</h3>
               <span>{{ sources.length }} 条</span>
             </div>
 
-            <article v-for="source in sources" :key="source.id" class="source-entry">
-              <div class="source-meta">
-                <span>{{ source.text_scope === 'excerpt' ? '原文摘录' : '来源全文' }}</span>
-                <span>{{ source.provider === 'fixture' ? '离线样例' : '知乎' }}</span>
-              </div>
-              <h4>{{ source.title }}</h4>
-              <p class="source-author">{{ source.author || '作者未提供' }}</p>
-              <blockquote>{{ source.text }}</blockquote>
-              <a v-if="source.url" :href="source.url" target="_blank" rel="noreferrer">查看原文 <span aria-hidden="true">↗</span></a>
-              <span v-else class="no-link">样例未提供原文链接</span>
-            </article>
+            <SourceCard
+              v-for="(source, index) in sources"
+              :key="source.id"
+              :source="source"
+              :index="index"
+              @copy="copySourceLink"
+            />
 
             <p v-if="!sources.length" class="no-source">这个节点目前没有引用材料。它可能是研究问题，也可能是待核实的推断。</p>
           </section>
@@ -861,6 +913,8 @@ onBeforeUnmount(() => {
           </div>
         </aside>
       </section>
+
+      <div v-if="copyNotice" class="copy-toast" role="status">{{ copyNotice }}</div>
     </template>
     <Teleport to="body">
       <div v-if="expandedNode" class="node-focus-layer" @click.self="closeFocus()">
@@ -879,6 +933,7 @@ onBeforeUnmount(() => {
           </header>
           <h2>{{ expandedNode.text }}</h2>
           <p v-if="expandedNode.needs_review" class="focus-review">当前条件下需要复查</p>
+          <p v-if="focusProvenance" class="focus-provenance">{{ focusProvenance.title }}</p>
 
           <section v-if="focusRelations.length" class="focus-section" aria-labelledby="focus-relations">
             <h3 id="focus-relations">关系 <span>{{ focusRelations.length }}</span></h3>
@@ -893,17 +948,13 @@ onBeforeUnmount(() => {
 
           <section v-if="focusSources.length" class="focus-section" aria-labelledby="focus-sources">
             <h3 id="focus-sources">引用材料 <span>{{ focusSources.length }}</span></h3>
-            <article v-for="source in focusSources" :key="source.id" class="focus-source">
-              <div class="source-meta">
-                <span>{{ source.text_scope === 'excerpt' ? '原文摘录' : '来源全文' }}</span>
-                <span>{{ source.provider === 'fixture' ? '离线样例' : '知乎' }}</span>
-              </div>
-              <h4>{{ source.title }}</h4>
-              <p class="source-author">{{ source.author || '作者未提供' }}</p>
-              <blockquote>{{ source.text }}</blockquote>
-              <a v-if="source.url" :href="source.url" target="_blank" rel="noreferrer">查看原文 <span aria-hidden="true">↗</span></a>
-              <span v-else class="no-link">样例未提供原文链接</span>
-            </article>
+            <SourceCard
+              v-for="(source, index) in focusSources"
+              :key="source.id"
+              :source="source"
+              :index="index"
+              @copy="copySourceLink"
+            />
           </section>
 
           <p v-if="!focusSources.length && !focusRelations.length" class="focus-empty">这个节点还没有引用材料，也没有已记录的关系。</p>
@@ -1790,14 +1841,59 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .focus-relation-kind.kind-depends_on { color: #adadff; }
 .focus-relation-text { color: #c8cdc5; }
 
-.focus-source { border-top: 1px solid #26302c; padding: 10px 0 2px; }
-.focus-source:first-of-type { border-top: 0; padding-top: 0; }
-.focus-source h4 { margin: 3px 0 0; font-size: 14px; font-weight: 600; }
-.focus-source blockquote { margin: 8px 0; padding-left: 10px; border-left: 2px solid #6ed4bc; color: #c8cdc5; font-size: 13px; line-height: 1.6; }
-.focus-source a { color: #d1ff45; font-size: 12px; }
-.focus-source a:hover { color: #ff977c; }
 .focus-empty { margin: 14px 0 0; color: #929b94; font-size: 12px; }
 .focus-foot { margin: 18px 0 0; border-top: 1px solid #2b3531; padding-top: 10px; color: #7f8a83; font: 10px 'DM Mono', monospace; }
+
+/* A03：来源详情。先说明这条观点是什么性质，再给出可核对的原句与链接。 */
+.detail-sub { margin: 3px 0 0; color: #8b968f; font-size: 11.5px; }
+
+.provenance { margin-top: 12px; padding: 10px 12px 11px; border: 1px dashed #3d4a45; background: #141a18; }
+.provenance + .source-section { margin-top: 14px; }
+.provenance-title { margin: 0; color: #e9e8de; font-size: 12.5px; font-weight: 600; line-height: 1.45; }
+.provenance-body { margin: 4px 0 0; color: #a4aea7; font-size: 12px; line-height: 1.55; }
+.provenance-source { border-color: rgba(110, 212, 188, 0.5); background: rgba(110, 212, 188, 0.06); }
+.provenance-source .provenance-title { color: #6ed4bc; }
+.provenance-inference { border-color: rgba(255, 151, 124, 0.5); background: rgba(255, 151, 124, 0.06); }
+.provenance-inference .provenance-title { color: #ff977c; }
+.provenance-user_input { border-color: rgba(173, 173, 255, 0.45); background: rgba(173, 173, 255, 0.05); }
+.provenance-user_input .provenance-title { color: #adadff; }
+
+.source-card { margin-top: 12px; padding: 12px 13px 11px; border: 1px solid #303a36; border-left: 2px solid #4b6159; background: #141a18; }
+.source-card.has-link { border-left-color: #6ed4bc; }
+.source-card-head { display: flex; align-items: center; gap: 8px; }
+.source-index { display: inline-grid; place-items: center; width: 17px; height: 17px; border: 1px solid #3d4a45; color: #9fb4c7; font: 10px 'DM Mono', monospace; }
+.source-scope { color: #6ed4bc; font-size: 11px; letter-spacing: 0.06em; }
+.source-provider { margin-left: auto; border: 1px solid #303a36; padding: 1px 6px; color: #929b94; font-size: 10.5px; }
+.source-title { margin: 9px 0 2px; color: #e9e8de; font-size: 14.5px; font-weight: 600; line-height: 1.4; }
+.source-author { display: flex; gap: 6px; margin: 0; color: #929b94; font-size: 12px; }
+.source-author-label { color: #6c7a73; }
+.source-quote { margin: 10px 0 8px; padding-left: 10px; border-left: 2px solid #2f4b44; color: #c8cdc5; font-size: 13px; line-height: 1.65; }
+.source-quote.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.source-more { padding: 0; border: 0; background: none; color: #d1ff45; font-size: 11.5px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.source-more:hover { color: #ff977c; }
+.source-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 10px; font-size: 11.5px; }
+.source-link { padding-bottom: 1px; border-bottom: 1px solid rgba(209, 255, 69, 0.4); color: #d1ff45; text-decoration: none; }
+.source-link:hover { border-color: #ff977c; color: #ff977c; }
+.source-host { color: #6c7a73; font: 10.5px 'DM Mono', monospace; }
+.source-copy { padding: 3px 8px; border: 1px solid #303a36; background: transparent; color: #c8cdc5; font-size: 11px; cursor: pointer; }
+.source-copy:hover { border-color: #d1ff45; color: #d1ff45; }
+.source-no-link { color: #929b94; }
+.source-id { max-width: 42%; margin-left: auto; overflow: hidden; color: #5d6a64; font: 10px 'DM Mono', monospace; white-space: nowrap; text-overflow: ellipsis; }
+
+.focus-provenance { margin: 6px 0 0; color: #a4aea7; font-size: 12px; }
+.source-section, .node-focus-card { scrollbar-width: thin; scrollbar-color: #3d4a45 transparent; }
+.source-section::-webkit-scrollbar, .node-focus-card::-webkit-scrollbar { width: 8px; }
+.source-section::-webkit-scrollbar-track, .node-focus-card::-webkit-scrollbar-track { background: transparent; }
+.source-section::-webkit-scrollbar-thumb, .node-focus-card::-webkit-scrollbar-thumb { background: #3d4a45; border-radius: 4px; }
+
+.copy-toast { position: fixed; left: 50%; bottom: 26px; z-index: 80; padding: 9px 15px; background: #d1ff45; color: #101313; font-size: 12px; font-weight: 600; transform: translateX(-50%); }
+
+@media (min-width: 701px) {
+  /* Keep the map and the citation column in view together: long source lists scroll
+     inside the panel instead of stretching the whole page. */
+  .detail-panel { max-height: calc(100vh - 180px); }
+  .source-section { flex: 1 1 auto; overflow-y: auto; padding-right: 4px; overscroll-behavior: contain; }
+}
 
 @media (max-width: 700px) {
   .map-stage { min-width: 0; }
@@ -1808,6 +1904,8 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
   .node-focus-layer { padding: 12px; }
   .node-focus-card { padding: 16px 16px 18px; max-height: calc(100vh - 24px); }
   .node-focus-card h2 { font-size: 17px; }
+  .source-card { padding: 11px 12px 10px; }
+  .source-id { max-width: 100%; margin-left: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
