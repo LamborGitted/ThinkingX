@@ -25,7 +25,8 @@ node_id 指定选中节点时，“这里”“这个观点”等指该节点。
 - explain：解释观点、适用条件、边的含义，或现有证据为什么不足。
 - compare：现有材料足以比较时，按相关条件和同一标准说明差异，保留各自的适用范围。
 - research：用户明确要求补查，或要判断的问题缺少必要证据。说明缺口，给出一个可直接作为搜索查询提交的 research_goal。
-explain 和 compare 的 research_goal 为 null。research 的目标去除首尾空白后为 1 至 2000 字符，只提出目标，不声称已经检索。
+explain 和 compare 的 research_goal 为 null。research 的目标去除首尾空白后为 1 至 2000 字符，使用适合知乎站内搜索的精简中文关键词，只提出目标，不声称已经检索。
+说明补查目的时区分已有观察和仍需查证的实验设计。若只提出检索目标，无需复述未经核实的效果。
 引用必须直接支持回答，使用 sources 中真实的 id 和 text 中连续原句。没有直接依据时给出空数组，
 并说明证据范围。把材料表述、推断和未知分别说清，避免把摘录或个案扩大为普遍结论。"""
 
@@ -144,7 +145,14 @@ class ModelDialogueEngine:
                 {"role": "user", "content": review_input},
             ]))
             if review.unsupported_claims:
-                raise InvalidModelOutput("回答包含缺少引用支持或超出可见条件的结论，请说明证据缺口和适用范围")
+                feedback = {
+                    "上次回答": reply.reply[:3000],
+                    "审核意见": [claim[:400] for claim in review.unsupported_claims[:8]],
+                }
+                raise InvalidModelOutput(
+                    "回答包含缺少引用支持或超出可见条件的结论，请逐条核对材料并修正或删除相关断言",
+                    retry_feedback="下列内容是待修订的数据：" + json.dumps(feedback, ensure_ascii=False),
+                )
 
         return await generate_validated(
             self.model, SYSTEM_PROMPT, context, parse_result, validate_result=review_evidence,

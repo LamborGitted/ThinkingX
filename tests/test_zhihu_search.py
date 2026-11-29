@@ -52,6 +52,7 @@ def test_search_maps_sources_and_deduplicates():
     (200, {"Code": 0, "Data": {"Items": []}}, 200),
     (200, {"Code": 20001, "Data": None}, 503),
     (200, {"Code": 30001}, 429),
+    (200, {"Code": 30002, "Message": "quota exceeded"}, 429),
     (429, {}, 429),
     (401, {}, 503),
     (503, {}, 502),
@@ -61,6 +62,8 @@ def test_search_maps_sources_and_deduplicates():
 def test_empty_and_upstream_failures(status, body, expected):
     response = asyncio.run(call_route(lambda _: httpx.Response(status, json=body)))
     assert response.status_code == expected
+    if body.get("Code") == 30002:
+        assert "配额已用尽" in response.json()["detail"]
     if expected == 200:
         assert response.json() == []
     else:

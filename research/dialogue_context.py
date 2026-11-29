@@ -221,9 +221,16 @@ def build_context(snapshot: Exploration, request: SubmitDialogue) -> dict[str, o
         if edge.id not in kept_edge_ids and edge.origin in kept_node_ids and edge.target in kept_node_ids
     ), 2_400)
     kept_source_ids = {source["id"] for source in materials}
+    candidates = [source for source in snapshot.sources if source.id not in kept_source_ids]
+    if selected is None:
+        def relevance(source: Source) -> tuple[int, int]:
+            terms = relevance_terms(source.title + " " + source.text)
+            return len(terms & question_terms), len(terms & topic_terms)
+
+        candidates.sort(key=relevance, reverse=True)
     include(materials, (
         pack_source(source, 1_600, (question_terms, topic_terms))
-        for source in snapshot.sources if source.id not in kept_source_ids
+        for source in candidates
     ), remaining)
     kept_source_ids = {source["id"] for source in materials}
     for node in main_nodes:
