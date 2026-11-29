@@ -354,7 +354,7 @@
             }
           },
           "503": {
-            "description": "B04 对话引擎尚未接入；本次问答未保存",
+            "description": "未配置对话模型，本次问答未保存",
             "content": {
               "application/json": {
                 "schema": {

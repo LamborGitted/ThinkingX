@@ -47,11 +47,11 @@ uv run --locked --env-file .env uvicorn apps.api.main:app --reload
 | GET `/api/v1/explorations/{id}` | 读取当前快照，未知编号返回 404 |
 | POST `/api/v1/explorations/{id}/conditions` | 提交 `conditions` 和 `base_condition_version`，过期返回 409 |
 | POST `/api/v1/explorations/{id}/messages` | 提交 `text` 和可选 `node_id`，记录追问及当时条件版本 |
-| POST `/api/v1/explorations/{id}/dialogues` | 提交 `node_id`、`message`、`condition_version`、`graph_version`，返回回答、意图、引用及可选研究目标；完整问答保存到快照的 `dialogues`；版本过期返回 409，B04 未接入返回 503 |
+| POST `/api/v1/explorations/{id}/dialogues` | 提交 `node_id`、`message`、`condition_version`、`graph_version`，返回回答、意图、引用及可选研究目标；完整问答保存到快照的 `dialogues`；版本过期返回 409，未配置模型返回 503 |
 | POST `/api/v1/explorations/{id}/tasks` | 提交 `query` 和 `base_condition_version`，返回 202，后台执行一次补查 |
 | POST `/api/v1/explorations/{id}/tasks/{task_id}/stop` | 停止当前任务，迟到结果无法写入 |
 
-对话接口、历史结构、A/B 交接样例和 B04 装配方法见 [C05 对话接口](docs/C05-对话接口.md)。当前页面仍使用 `/messages` 记录追问，A05 可按新契约接入 `/dialogues`。
+配置前述模型环境变量后，B04 会基于当前地图、条件和来源生成节点或议题问答。接口、历史结构和联调样例见 [C05 对话接口](docs/C05-对话接口.md)。当前页面仍使用 `/messages` 记录追问，A05 可按新契约接入 `/dialogues`。
 
 **试真实知乎搜索**：配置 Access Secret 后调用 `GET /api/v1/sources/zhihu`，配置与实测记录见 [docs/zhihu.md](docs/zhihu.md)。
 
@@ -60,7 +60,7 @@ uv run --locked --env-file .env uvicorn apps.api.main:app --reload
 ```text
 apps/web/          Vue 3 + TypeScript + Vite 的前端；地图在 src/App.vue
 apps/api/          FastAPI 服务：样例数据、增量 patch、知乎搜索
-research/          模型观点抽取、初始地图与示例引擎
+research/          模型观点抽取、初始地图、对话与示例引擎
 contracts/         共享模型与端口：models.py、ports.py、openapi.json、examples/
 docs/              任务清单、知乎接入约定、A02–A04 的实现记录
 tests/             契约与交接测试
@@ -106,7 +106,7 @@ npm --prefix apps/web run build                 # vue-tsc + vite build
 
 ## 已知限制
 
-- `/dialogues` 已具备双版本检查与完整问答持久化；B04 对话内容引擎待接入，未装配时返回明确的 503。任务支持一次查询补查，完整的多轮研究、进度事件与通用补丁合并仍在任务清单中。
+- 对话可提出补查目标。启动补查仍需调用任务接口。完整的多轮研究、进度事件和通用补丁合并仍在任务清单中。
 - 关系边不可点选，只能通过选中节点高亮相邻边；暂无 fit/pan。
 - 地图仍集中在单个 `App.vue`（约 2100 行），布局函数尚未抽成可单测的纯模块，历史主题样式待清理。
 
