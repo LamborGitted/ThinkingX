@@ -696,7 +696,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description B04 对话引擎尚未接入；本次问答未保存 */
+            /** @description 未配置对话模型，本次问答未保存 */
             503: {
                 headers: {
                     [name: string]: unknown;
