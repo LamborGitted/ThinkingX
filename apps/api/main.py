@@ -8,6 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 
 from contracts.models import Exploration, GraphPatch, Source
 from research.example import ExampleEngine
+from .dialogues import router as dialogues_router
 from .explorations import router
 from .store import recover_interrupted_tasks
 from .sources.fixture import EXAMPLES, FixtureSearch
@@ -21,6 +22,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, title="Prism · 认知棱镜", version="0.1.0")
 app.include_router(router)
+app.include_router(dialogues_router)
 
 
 @app.get("/healthz")

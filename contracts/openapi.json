@@ -277,6 +277,95 @@
         }
       }
     },
+    "/api/v1/explorations/{exploration_id}/dialogues": {
+      "post": {
+        "summary": "围绕探索或节点对话，并保存完整问答",
+        "operationId": "submit_dialogue_api_v1_explorations__exploration_id__dialogues_post",
+        "parameters": [
+          {
+            "name": "exploration_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Exploration Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitDialogue"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DialogueReply"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "探索不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "条件或地图版本已变化；本次问答未保存",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "请求格式错误、空消息或所选节点不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "B04 调用失败或结果不符合契约；本次问答未保存",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "B04 对话引擎尚未接入；本次问答未保存",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "summary": "Health",
@@ -440,6 +529,100 @@
         ],
         "title": "CreateExploration"
       },
+      "DialogueCitation": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source Id"
+          },
+          "quote": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Quote"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "quote"
+        ],
+        "title": "DialogueCitation"
+      },
+      "DialogueReply": {
+        "properties": {
+          "reply": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Reply"
+          },
+          "intent": {
+            "type": "string",
+            "enum": [
+              "explain",
+              "compare",
+              "research"
+            ],
+            "title": "Intent"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/DialogueCitation"
+            },
+            "type": "array",
+            "title": "Citations"
+          },
+          "research_goal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Research Goal"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reply",
+          "intent",
+          "citations"
+        ],
+        "title": "DialogueReply"
+      },
+      "DialogueTurn": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "request": {
+            "$ref": "#/components/schemas/SubmitDialogue"
+          },
+          "response": {
+            "$ref": "#/components/schemas/DialogueReply"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "request",
+          "response"
+        ],
+        "title": "DialogueTurn"
+      },
       "Edge": {
         "properties": {
           "id": {
@@ -475,6 +658,31 @@
           "kind"
         ],
         "title": "Edge"
+      },
+      "ErrorResponse": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ErrorResponse"
       },
       "Exploration": {
         "properties": {
@@ -540,6 +748,13 @@
             },
             "type": "array",
             "title": "Messages"
+          },
+          "dialogues": {
+            "items": {
+              "$ref": "#/components/schemas/DialogueTurn"
+            },
+            "type": "array",
+            "title": "Dialogues"
           }
         },
         "additionalProperties": false,
@@ -815,6 +1030,45 @@
           "base_condition_version"
         ],
         "title": "StartResearch"
+      },
+      "SubmitDialogue": {
+        "properties": {
+          "node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Id"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Message"
+          },
+          "condition_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Condition Version"
+          },
+          "graph_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Graph Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message",
+          "condition_version",
+          "graph_version"
+        ],
+        "title": "SubmitDialogue"
       },
       "SubmitMessage": {
         "properties": {

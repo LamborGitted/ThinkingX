@@ -1,7 +1,7 @@
 """跨模块的 v1 数据契约。线上的 JSON 字段与 Python 字段同名。"""
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
 
 
 class WireModel(BaseModel):
@@ -52,6 +52,50 @@ class Message(WireModel):
     condition_version: int
 
 
+DialogueText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class SubmitDialogue(WireModel):
+    node_id: str | None = None
+    message: DialogueText = Field(max_length=4000)
+    condition_version: int = Field(ge=1)
+    graph_version: int = Field(ge=1)
+
+
+class DialogueCitation(WireModel):
+    model_config = ConfigDict(revalidate_instances="always")
+
+    source_id: DialogueText
+    quote: DialogueText
+
+
+class DialogueReply(WireModel):
+    model_config = ConfigDict(revalidate_instances="always")
+
+    reply: DialogueText
+    intent: Literal["explain", "compare", "research"]
+    citations: list[DialogueCitation]
+    research_goal: DialogueText | None = None
+
+    @model_validator(mode="after")
+    def require_research_goal(self) -> Self:
+        if self.intent == "research" and self.research_goal is None:
+            raise ValueError("补查意图需要研究目标")
+        return self
+
+
+class DialogueTurn(WireModel):
+    id: str
+    created_at: AwareDatetime
+    request: SubmitDialogue
+    response: DialogueReply
+
+
+class ErrorResponse(WireModel):
+    # FastAPI uses a list for request validation errors and a string for service errors.
+    detail: str | list[dict[str, object]]
+
+
 class Task(WireModel):
     id: str
     query: str
@@ -71,6 +115,7 @@ class Exploration(WireModel):
     edges: list[Edge]
     task: Task | None
     messages: list[Message] = Field(default_factory=list)
+    dialogues: list[DialogueTurn] = Field(default_factory=list)
 
 
 class GraphPatch(WireModel):
