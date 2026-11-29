@@ -8,3 +8,7 @@ dist/
 .env.*
 !.env.example
 .local/
+.npm-cache/
+.tmp/
+.impeccable/
+.taste-skill/
