@@ -4,16 +4,16 @@ type Exploration = components['schemas']['Exploration']
 
 /** 服务端条件版本已变化（409）。调用方应提示重新载入，而不是覆盖别人的修改。 */
 export class ConditionConflictError extends Error {
-  constructor() {
-    super('condition version conflict')
+  constructor(readonly detail = '') {
+    super(detail || '条件版本已更新，请重新载入探索')
     this.name = 'ConditionConflictError'
   }
 }
 
 /** 其它提交失败，保留原始状态码方便排查。 */
 export class ConditionRequestError extends Error {
-  constructor(readonly status: number) {
-    super(`condition request failed: ${status}`)
+  constructor(readonly status: number, readonly detail = '') {
+    super(detail || `condition request failed: ${status}`)
     this.name = 'ConditionRequestError'
   }
 }
@@ -46,9 +46,19 @@ async function postConditions(explorationId: string, payload: ConditionPayload):
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
-  if (response.status === 409) throw new ConditionConflictError()
-  if (!response.ok) throw new ConditionRequestError(response.status)
+  if (response.status === 409) throw new ConditionConflictError(await errorDetail(response))
+  if (!response.ok) throw new ConditionRequestError(response.status, await errorDetail(response))
   return (await response.json()) as Exploration
+}
+
+async function errorDetail(response: Response): Promise<string> {
+  try {
+    const body = await response.json() as { detail?: unknown }
+    if (typeof body.detail === 'string') return body.detail
+  } catch {
+    // Non-JSON error bodies fall back to the caller's wording.
+  }
+  return ''
 }
 
 /**
