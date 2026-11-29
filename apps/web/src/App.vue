@@ -5,6 +5,7 @@ import { Draggable } from 'gsap/Draggable'
 import { InertiaPlugin } from 'gsap/InertiaPlugin'
 import type { components } from './api.generated'
 import SourceCard from './components/SourceCard.vue'
+import { ConditionConflictError, submitConditions as submitConditionChange } from './condition-service'
 
 gsap.registerPlugin(Draggable, InertiaPlugin)
 
@@ -34,6 +35,12 @@ const loading = ref(true)
 const error = ref('')
 const questionDraft = ref('')
 const questionNotice = ref('')
+const conditionSheetOpen = ref(false)
+const conditionDraft = reactive<Record<string, string>>({})
+const conditionError = ref('')
+const conditionNotice = ref('')
+const submittingConditions = ref(false)
+const conditionSheetEl = ref<HTMLElement>()
 const conversationDraft = ref('')
 const localQuestions = ref<string[]>([])
 const zoom = ref(1)
@@ -58,6 +65,17 @@ const expandedNode = computed(() => snapshot.value?.nodes.find(node => node.id =
 const nodeById = computed(() => new Map((snapshot.value?.nodes ?? []).map(node => [node.id, node])))
 const sources = computed(() => snapshot.value?.sources.filter(source => selected.value?.source_ids.includes(source.id)) ?? [])
 const focusSources = computed(() => snapshot.value?.sources.filter(source => expandedNode.value?.source_ids.includes(source.id)) ?? [])
+const conditionKeys = computed(() => Object.keys(snapshot.value?.conditions ?? {}))
+const conditionDirty = computed(() =>
+  conditionKeys.value.some(key => (conditionDraft[key] ?? '').trim() !== (snapshot.value?.conditions[key] ?? '')),
+)
+
+// Known teaching contexts. The contract keeps conditions as free key/value pairs,
+// so these are suggestions (datalist), never a closed set.
+const conditionOptions: Record<string, string[]> = {
+  学习目标: ['独立解题', '理解概念', '通过考试', '长期掌握'],
+  使用方式: ['先尝试，再看提示', '直接看解析', '和同学讨论', '只看结论'],
+}
 
 // The same node can hold a paraphrase, a model inference, or the user's own input.
 // A03 needs that difference to be readable before any citation is opened.
@@ -95,6 +113,8 @@ const focusProvenance = computed(() => (expandedNode.value ? provenanceFor(expan
 
 const copyNotice = ref('')
 let copyTimer: number | undefined
+let conditionNoticeTimer: number | undefined
+let conditionReturnFocus: HTMLElement | null = null
 
 async function copySourceLink(url: string) {
   try {
@@ -544,6 +564,7 @@ async function closeFocus(immediate = false) {
 
 function resetViewState() {
   expandedId.value = ''
+  conditionSheetOpen.value = false
   collapsedIds.value = new Set()
   dragOffsets.clear()
   document.body.style.overflow = ''
@@ -608,6 +629,66 @@ function toggleSelectedBranch() {
   toggleBranch(selectedId.value)
 }
 
+function showConditionNotice(text: string) {
+  conditionNotice.value = text
+  window.clearTimeout(conditionNoticeTimer)
+  conditionNoticeTimer = window.setTimeout(() => { conditionNotice.value = '' }, 4200)
+}
+
+async function openConditions(focusKey?: string, event?: MouseEvent) {
+  if (!snapshot.value) return
+  if (expandedId.value) await closeFocus(true)
+  for (const key of conditionKeys.value) conditionDraft[key] = snapshot.value.conditions[key] ?? ''
+  conditionError.value = ''
+  const trigger = event?.currentTarget
+  conditionReturnFocus = trigger instanceof HTMLElement
+    ? trigger
+    : document.activeElement instanceof HTMLElement ? document.activeElement : null
+  conditionSheetOpen.value = true
+  document.body.style.overflow = 'hidden'
+  await nextTick()
+  const target = focusKey ? document.getElementById(`condition-${focusKey}`) : null
+  if (target instanceof HTMLElement) target.focus()
+  else conditionSheetEl.value?.focus({ preventScroll: true })
+}
+
+function closeConditions() {
+  if (!conditionSheetOpen.value) return
+  conditionSheetOpen.value = false
+  document.body.style.overflow = ''
+  conditionReturnFocus?.focus({ preventScroll: true })
+  conditionReturnFocus = null
+}
+
+async function submitConditionsDraft() {
+  const current = snapshot.value
+  if (!current || submittingConditions.value || !conditionDirty.value) return
+
+  const next: Record<string, string> = {}
+  const emptyKey = conditionKeys.value.find(key => !(conditionDraft[key] ?? '').trim())
+  if (emptyKey) {
+    conditionError.value = `「${emptyKey}」不能为空。`
+    document.getElementById(`condition-${emptyKey}`)?.focus()
+    return
+  }
+  for (const key of conditionKeys.value) next[key] = (conditionDraft[key] ?? '').trim()
+
+  submittingConditions.value = true
+  conditionError.value = ''
+  try {
+    const adopted = await submitConditionChange(current, next)
+    snapshot.value = adopted
+    closeConditions()
+    showConditionNotice(`条件 v${adopted.condition_version} 已采用，之后的补查按新条件进行。`)
+  } catch (cause) {
+    conditionError.value = cause instanceof ConditionConflictError
+      ? '条件已在别处更新，请重新载入样例后再修改。'
+      : '提交条件失败，请稍后重试。'
+  } finally {
+    submittingConditions.value = false
+  }
+}
+
 function updateViewportWidth() {
   viewportWidth.value = window.innerWidth
   void nextTick(() => {
@@ -617,7 +698,13 @@ function updateViewportWidth() {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && expandedId.value) {
+  if (event.key !== 'Escape') return
+  if (conditionSheetOpen.value) {
+    event.preventDefault()
+    closeConditions()
+    return
+  }
+  if (expandedId.value) {
     event.preventDefault()
     void closeFocus()
   }
@@ -655,6 +742,7 @@ onBeforeUnmount(() => {
   gsap.killTweensOf('.node-shell')
   document.body.style.overflow = ''
   window.clearTimeout(copyTimer)
+  window.clearTimeout(conditionNoticeTimer)
 })
 </script>
 
@@ -701,10 +789,29 @@ onBeforeUnmount(() => {
           <p v-if="questionNotice" class="question-notice" role="status">{{ questionNotice }}</p>
         </div>
         <div class="conditions" aria-label="当前采用的探索条件">
-          <span v-for="([label, value]) in Object.entries(snapshot.conditions)" :key="label" class="condition">
+          <button
+            v-for="([label, value]) in Object.entries(snapshot.conditions)"
+            :key="label"
+            type="button"
+            class="condition condition-trigger"
+            aria-haspopup="dialog"
+            :title="`修改${label}`"
+            @click="openConditions(label, $event)"
+          >
             <span>{{ label }}</span>
             <strong>{{ value }}</strong>
-          </span>
+          </button>
+          <button
+            type="button"
+            class="condition-version"
+            aria-haspopup="dialog"
+            :aria-label="`修改目标与适用条件（当前条件 v${snapshot.condition_version}）`"
+            title="修改目标与适用条件"
+            @click="openConditions(undefined, $event)"
+          >
+            <span>条件 v{{ snapshot.condition_version }}</span>
+            <strong>调整</strong>
+          </button>
         </div>
       </section>
 
@@ -915,6 +1022,7 @@ onBeforeUnmount(() => {
       </section>
 
       <div v-if="copyNotice" class="copy-toast" role="status">{{ copyNotice }}</div>
+      <div v-if="conditionNotice" class="condition-toast" role="status">{{ conditionNotice }}</div>
     </template>
     <Teleport to="body">
       <div v-if="expandedNode" class="node-focus-layer" @click.self="closeFocus()">
@@ -960,6 +1068,70 @@ onBeforeUnmount(() => {
           <p v-if="!focusSources.length && !focusRelations.length" class="focus-empty">这个节点还没有引用材料，也没有已记录的关系。</p>
           <footer class="focus-foot">拖动地图卡片可重新排布，关系边会跟随；按 Esc 收起。</footer>
         </article>
+      </div>
+    </Teleport>
+
+    <Teleport to="body">
+      <div v-if="conditionSheetOpen && snapshot" class="condition-layer" @click.self="closeConditions()">
+        <section
+          ref="conditionSheetEl"
+          class="condition-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="condition-title"
+          tabindex="-1"
+        >
+          <header class="condition-head">
+            <div>
+              <p class="condition-eyebrow">目标与适用条件</p>
+              <h2 id="condition-title">换一组条件，再看这条路</h2>
+            </div>
+            <button type="button" class="condition-close" aria-label="关闭条件面板" @click="closeConditions()">×</button>
+          </header>
+
+          <p class="condition-goal">
+            <span>当前目标</span>
+            <strong>{{ snapshot.question }}</strong>
+            <em>目标决定材料范围；换问题会开始一次新的探索，不在这里改。</em>
+          </p>
+
+          <form class="condition-form" @submit.prevent="submitConditionsDraft">
+            <div v-for="key in conditionKeys" :key="key" class="condition-field">
+              <label :for="`condition-${key}`">{{ key }}</label>
+              <input
+                :id="`condition-${key}`"
+                v-model="conditionDraft[key]"
+                type="text"
+                maxlength="40"
+                autocomplete="off"
+                :disabled="submittingConditions"
+              >
+              <div v-if="conditionOptions[key]?.length" class="condition-suggestions" role="group" :aria-label="`${key}的常见选项`">
+                <button
+                  v-for="option in conditionOptions[key]"
+                  :key="option"
+                  type="button"
+                  class="condition-suggestion"
+                  :class="{ active: conditionDraft[key] === option }"
+                  :aria-pressed="conditionDraft[key] === option"
+                  :disabled="submittingConditions"
+                  @click="conditionDraft[key] = option"
+                >{{ option }}</button>
+              </div>
+            </div>
+
+            <p class="condition-hint">可以直接输入，也可以从常见选项里挑。提交后以服务端采用的条件版本为准。</p>
+            <p v-if="conditionError" class="condition-error" role="alert">{{ conditionError }}</p>
+
+            <footer class="condition-foot">
+              <span class="condition-adopted">当前采用 条件 v{{ snapshot.condition_version }}</span>
+              <button type="button" class="condition-cancel" :disabled="submittingConditions" @click="closeConditions()">取消</button>
+              <button type="submit" class="condition-submit" :disabled="!conditionDirty || submittingConditions">
+                {{ submittingConditions ? '提交中…' : conditionDirty ? '提交条件' : '条件未变化' }}
+              </button>
+            </footer>
+          </form>
+        </section>
       </div>
     </Teleport>
   </main>
@@ -1912,5 +2084,75 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
   .node-expand { transition: none; }
   .relation-line { transition: none; }
   .node-focus-layer { backdrop-filter: none; }
+}
+/* A04: 目标与适用条件 */
+.conditions { align-items: stretch; }
+.condition-trigger,
+.condition-version {
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.condition-trigger:hover,
+.condition-version:hover { border-color: #46564e; background: #1f2723; }
+.condition-trigger:focus-visible,
+.condition-version:focus-visible { outline: 2px solid #d1ff45; outline-offset: 2px; }
+.condition-version { display: grid; gap: 1px; min-width: 78px; padding: 7px 11px 8px; border: 1px dashed #3a4a43; border-radius: 4px; background: transparent; color: #929b94; }
+.condition-version span { font-size: 12px; }
+.condition-version strong { color: #d1ff45; font-size: 13px; font-weight: 600; }
+
+.condition-toast { position: fixed; bottom: 22px; left: 50%; z-index: 70; transform: translateX(-50%); padding: 9px 14px; border: 1px solid #d1ff45; border-radius: 5px; background: #d1ff45; color: #101313; font-size: 13px; font-weight: 600; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
+
+.condition-layer { position: fixed; inset: 0; z-index: 65; display: grid; place-items: center; padding: 20px; background: rgba(6, 10, 8, .74); backdrop-filter: blur(3px); animation: condition-fade .18s ease-out both; }
+.condition-sheet { position: relative; width: min(520px, 100%); max-height: calc(100vh - 40px); overflow: auto; padding: 22px 24px 20px; border: 1px solid #394740; border-radius: 10px; background: #171c1b; box-shadow: 0 30px 80px rgba(0, 0, 0, .55); animation: condition-rise .24s cubic-bezier(.2, .8, .2, 1) both; }
+.condition-sheet:focus { outline: none; }
+.condition-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.condition-eyebrow { margin: 0; color: #929b94; font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+.condition-head h2 { margin: 6px 0 0; color: #e9e8de; font-size: 21px; line-height: 1.3; }
+.condition-close { flex: none; width: 30px; height: 30px; padding: 0; border: 1px solid #37443e; border-radius: 4px; background: transparent; color: #e9e8de; font-size: 18px; line-height: 1; cursor: pointer; }
+.condition-close:hover { background: #1f2723; }
+.condition-goal { display: grid; gap: 4px; margin: 16px 0 0; padding: 11px 13px; border-left: 2px solid #adadff; background: #141a18; }
+.condition-goal span { color: #929b94; font-size: 11px; }
+.condition-goal strong { color: #e9e8de; font-size: 14px; font-weight: 600; line-height: 1.45; }
+.condition-goal em { color: #7c877f; font-size: 11px; font-style: normal; line-height: 1.5; }
+.condition-form { display: grid; gap: 14px; margin-top: 18px; }
+.condition-field { display: grid; gap: 6px; }
+.condition-field label { color: #929b94; font-size: 12px; }
+.condition-field input { height: 38px; padding: 0 11px; border: 1px solid #37443e; border-radius: 5px; background: #101413; color: #e9e8de; font: inherit; font-size: 14px; }
+.condition-field input::placeholder { color: #6b7a72; }
+.condition-field input:focus-visible { outline: none; border-color: #d1ff45; box-shadow: 0 0 0 1px #d1ff45; }
+.condition-suggestions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.condition-suggestion { padding: 4px 10px; border: 1px solid #303a36; border-radius: 999px; background: transparent; color: #929b94; font: inherit; font-size: 12px; cursor: pointer; }
+.condition-suggestion:hover:not(:disabled) { border-color: #4d5f56; color: #e9e8de; }
+.condition-suggestion.active { border-color: #d1ff45; background: rgba(209, 255, 69, .08); color: #d1ff45; }
+.condition-suggestion:focus-visible { outline: 2px solid #d1ff45; outline-offset: 1px; }
+.condition-suggestion:disabled { opacity: .5; cursor: not-allowed; }
+.condition-hint { margin: 0; color: #7c877f; font-size: 12px; line-height: 1.55; }
+.condition-error { margin: 0; padding: 8px 10px; border: 1px solid #7a3a33; border-radius: 4px; background: #2a1715; color: #ff977c; font-size: 12px; line-height: 1.5; }
+.condition-foot { display: flex; align-items: center; gap: 10px; margin-top: 4px; padding-top: 14px; border-top: 1px solid #2b3631; }
+.condition-adopted { margin-right: auto; color: #929b94; font-size: 12px; font-variant-numeric: tabular-nums; }
+.condition-cancel, .condition-submit { min-height: 36px; padding: 0 14px; border-radius: 5px; font: inherit; font-size: 13px; cursor: pointer; }
+.condition-cancel { border: 1px solid #37443e; background: transparent; color: #e9e8de; }
+.condition-cancel:hover:not(:disabled) { background: #1f2723; }
+.condition-submit { border: 1px solid #d1ff45; background: #d1ff45; color: #101313; font-weight: 600; }
+.condition-submit:hover:not(:disabled) { background: #bde63a; }
+.condition-submit:disabled { border-color: #37443e; background: transparent; color: #7c877f; cursor: not-allowed; }
+.condition-cancel:disabled { opacity: .55; cursor: not-allowed; }
+
+@keyframes condition-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes condition-rise { from { opacity: 0; transform: translateY(12px) scale(.985); } to { opacity: 1; transform: none; } }
+
+@media (max-width: 700px) {
+  .condition-layer { padding: 12px; }
+  .condition-sheet { padding: 18px 16px 16px; }
+  .condition-head h2 { font-size: 18px; }
+  .condition-foot { flex-wrap: wrap; }
+  .condition-adopted { flex-basis: 100%; margin-right: 0; }
+  .condition-cancel, .condition-submit { flex: 1; }
+  .condition-toast { right: 12px; bottom: 12px; left: 12px; transform: none; text-align: center; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .condition-layer, .condition-sheet { animation: none; }
 }
 </style>
