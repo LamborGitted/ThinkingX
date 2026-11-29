@@ -2,7 +2,7 @@
 
 Prism 把知乎材料整理成一张**可以追溯原文的观点地图**：每个观点都标着它来自作者原话、用户输入，还是模型推断；每条关系都带方向与语义。目标不是替用户得出结论，而是让「答案是怎么形成的」变得可见、可检查。
 
-> 当前阶段：A 侧 A01–A04 已完成（认知地图分层布局 + 卡片交互 + 来源详情 + 条件编辑），C 侧已接通真实知乎站内搜索，B 侧提供抽取示例；真实模型抽取与端到端联调仍在进行。
+> 当前阶段：普通模式支持输入问题、检索知乎、模型抽取与建图、保存和恢复探索。fixture 模式保留独立的离线交互样例。
 
 ![认知地图：问题、来源、推断三列分层，关系带箭头与图例](docs/assets/a02/desktop-map.png)
 
@@ -12,7 +12,7 @@ Prism 把知乎材料整理成一张**可以追溯原文的观点地图**：每�
 - **读关系**：5 种关系各有颜色与线型，带箭头与图例——回应、支持、反驳、限定、依赖。
 - **查依据**：点卡片，右侧先说明这条观点是「来源概括 / AI 推断 / 你的输入」，再给出标题、作者、原句与原文链接；摘录过长可展开，链接可复制，作者或链接缺失时明确写出「未提供」而不是留白。
 - **展开详读**：「展开」打开焦点卡，看到完整文本、相邻关系、同一份来源卡片与待复查标记。
-- **改条件**：点顶部条件卡或「条件 v2 · 调整」，用预设或直接输入改学习目标与使用方式；提交后面板关闭，页面显示服务端采用的 `条件 vN`，任务面板同步到同一版本。
+- **改条件**：点顶部条件卡或「条件 v2 · 调整」，用预设或直接输入改学习目标与使用方式；提交后面板关闭，页面显示服务端采用的 `条件 vN`，旧条件的运行中任务会停止，新任务绑定新的条件版本。
 - **局部展开**：折叠任一节点分支（可多分支），被折叠处显示 `+N`，计数变成「1 / 3 个节点」。
 - **整理视图**：拖动卡片（100% 缩放时），关系线实时跟随；一键复位；0.7–1.6 倍缩放。
 - **增量**：服务端提供只增不改的 `GraphPatch` 示例，用于验证「改条件后补查」的合图流程。
@@ -28,14 +28,30 @@ npm --prefix apps/web ci
 npm --prefix apps/web run dev:fixture
 ```
 
-**起后端**，再打开 <http://127.0.0.1:8000/docs> 试 `GET /api/v1/demo` 与 `GET /api/v1/demo/patch`：
+**运行一次真实探索**：按 `.env.example` 在仓库根目录的 `.env` 填写 `ZHIHU_ACCESS_SECRET`、`PRISM_MODEL_BASE_URL`（例如服务商的 API 地址，以 `/v1` 结尾时保留该路径）、`PRISM_MODEL_API_KEY` 和 `PRISM_MODEL_NAME`。模型接口须支持 Chat Completions 的 JSON 输出。
 
 ```sh
 uv sync --locked
-uv run uvicorn apps.api.main:app --reload
+uv run --locked --env-file .env uvicorn apps.api.main:app --reload
 ```
 
-**前后端联调**：后端保持运行，另开终端执行 `npm --prefix apps/web run dev`，页面会通过 `GET /api/v1/demo` 读取同一份样例。
+另开终端执行 `npm --prefix apps/web ci` 和 `npm --prefix apps/web run dev`。打开 Vite 显示的地址，输入问题，点击「生成地图」。服务搜索最多五条知乎材料，校验模型引用后建图。无材料时保存带资料缺口的地图。请求失败会保留输入，可重试。
+
+成功后地址中的 `?exploration=…` 指向这份地图。刷新或重启服务可恢复地图、条件、追问及任务；默认数据库是 `.local/prism.sqlite3`，可用 `PRISM_DB_PATH` 指定。首版使用单个服务进程；服务重启中断的任务标为失败，可手动重试。
+
+**主要接口**（请求与响应可在本机 `/docs` 查看）：
+
+| 方法与路径 | 请求与结果 |
+| --- | --- |
+| POST `/api/v1/explorations` | 提交 `question` 和可选 `conditions`，返回 201 和已保存的快照 |
+| GET `/api/v1/explorations/{id}` | 读取当前快照，未知编号返回 404 |
+| POST `/api/v1/explorations/{id}/conditions` | 提交 `conditions` 和 `base_condition_version`，过期返回 409 |
+| POST `/api/v1/explorations/{id}/messages` | 提交 `text` 和可选 `node_id`，记录追问及当时条件版本 |
+| POST `/api/v1/explorations/{id}/dialogues` | 提交 `node_id`、`message`、`condition_version`、`graph_version`，返回回答、意图、引用及可选研究目标；完整问答保存到快照的 `dialogues`；版本过期返回 409，B04 未接入返回 503 |
+| POST `/api/v1/explorations/{id}/tasks` | 提交 `query` 和 `base_condition_version`，返回 202，后台执行一次补查 |
+| POST `/api/v1/explorations/{id}/tasks/{task_id}/stop` | 停止当前任务，迟到结果无法写入 |
+
+对话接口、历史结构、A/B 交接样例和 B04 装配方法见 [C05 对话接口](docs/C05-对话接口.md)。当前页面仍使用 `/messages` 记录追问，A05 可按新契约接入 `/dialogues`。
 
 **试真实知乎搜索**：配置 Access Secret 后调用 `GET /api/v1/sources/zhihu`，配置与实测记录见 [docs/zhihu.md](docs/zhihu.md)。
 
@@ -44,7 +60,7 @@ uv run uvicorn apps.api.main:app --reload
 ```text
 apps/web/          Vue 3 + TypeScript + Vite 的前端；地图在 src/App.vue
 apps/api/          FastAPI 服务：样例数据、增量 patch、知乎搜索
-research/          研究引擎示例（ExampleEngine）
+research/          模型观点抽取、初始地图与示例引擎
 contracts/         共享模型与端口：models.py、ports.py、openapi.json、examples/
 docs/              任务清单、知乎接入约定、A02–A04 的实现记录
 tests/             契约与交接测试
@@ -90,8 +106,7 @@ npm --prefix apps/web run build                 # vue-tsc + vite build
 
 ## 已知限制
 
-- 真实模型抽取未接入；页面上的观点仍来自离线样例。
-- 条件提交的 HTTP 路由（`POST /api/v1/explorations/{id}/conditions`）尚未实现，属 C05；离线样例会在本页按同一语义模拟「服务端采用」，版本号与任务面板都会更新。
+- `/dialogues` 已具备双版本检查与完整问答持久化；B04 对话内容引擎待接入，未装配时返回明确的 503。任务支持一次查询补查，完整的多轮研究、进度事件与通用补丁合并仍在任务清单中。
 - 关系边不可点选，只能通过选中节点高亮相邻边；暂无 fit/pan。
 - 地图仍集中在单个 `App.vue`（约 2100 行），布局函数尚未抽成可单测的纯模块，历史主题样式待清理。
 

@@ -1,7 +1,7 @@
 """跨模块的 v1 数据契约。线上的 JSON 字段与 Python 字段同名。"""
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
 
 
 class WireModel(BaseModel):
@@ -46,9 +46,60 @@ class Edge(WireModel):
     kind: Literal["addresses", "supports", "rebuts", "qualifies", "depends_on"]
 
 
+class Message(WireModel):
+    text: str
+    node_id: str | None
+    condition_version: int
+
+
+DialogueText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class SubmitDialogue(WireModel):
+    node_id: str | None = None
+    message: DialogueText = Field(max_length=4000)
+    condition_version: int = Field(ge=1)
+    graph_version: int = Field(ge=1)
+
+
+class DialogueCitation(WireModel):
+    model_config = ConfigDict(revalidate_instances="always")
+
+    source_id: DialogueText
+    quote: DialogueText
+
+
+class DialogueReply(WireModel):
+    model_config = ConfigDict(revalidate_instances="always")
+
+    reply: DialogueText
+    intent: Literal["explain", "compare", "research"]
+    citations: list[DialogueCitation]
+    research_goal: DialogueText | None = None
+
+    @model_validator(mode="after")
+    def require_research_goal(self) -> Self:
+        if self.intent == "research" and self.research_goal is None:
+            raise ValueError("补查意图需要研究目标")
+        return self
+
+
+class DialogueTurn(WireModel):
+    id: str
+    created_at: AwareDatetime
+    request: SubmitDialogue
+    response: DialogueReply
+
+
+class ErrorResponse(WireModel):
+    # FastAPI uses a list for request validation errors and a string for service errors.
+    detail: str | list[dict[str, object]]
+
+
 class Task(WireModel):
     id: str
     query: str
+    detail: str | None = None
     status: Literal["queued", "running", "completed", "cancelled", "failed"]
     condition_version: int = Field(ge=1)
 
@@ -63,6 +114,8 @@ class Exploration(WireModel):
     nodes: list[Node]
     edges: list[Edge]
     task: Task | None
+    messages: list[Message] = Field(default_factory=list)
+    dialogues: list[DialogueTurn] = Field(default_factory=list)
 
 
 class GraphPatch(WireModel):
@@ -75,3 +128,23 @@ class GraphPatch(WireModel):
     add_edges: list[Edge]
     review_node_ids: list[str]
     reason: str
+
+
+class CreateExploration(WireModel):
+    question: str = Field(min_length=1, max_length=2000)
+    conditions: dict[str, str] = Field(default_factory=dict)
+
+
+class ChangeConditions(WireModel):
+    conditions: dict[str, str]
+    base_condition_version: int = Field(ge=1)
+
+
+class SubmitMessage(WireModel):
+    text: str = Field(min_length=1, max_length=4000)
+    node_id: str | None = None
+
+
+class StartResearch(WireModel):
+    query: str = Field(min_length=1, max_length=2000)
+    base_condition_version: int = Field(ge=1)

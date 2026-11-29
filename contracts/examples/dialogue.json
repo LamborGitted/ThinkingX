@@ -1,0 +1,19 @@
+{
+  "request": {
+    "node_id": "p1",
+    "message": "为什么这个前提需要复查？",
+    "condition_version": 2,
+    "graph_version": 1
+  },
+  "response": {
+    "reply": "这份材料描述的是做完题后复盘，尚不足以判断学习者能否独立解出下一题。",
+    "intent": "explain",
+    "citations": [
+      {
+        "source_id": "fixture:notes-01",
+        "quote": "我做完题再看提示，把遗漏的步骤补进错题本。"
+      }
+    ],
+    "research_goal": null
+  }
+}

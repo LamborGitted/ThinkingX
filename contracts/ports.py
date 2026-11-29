@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from typing import Protocol
 
-from .models import Exploration, GraphPatch, Source, Task
+from .models import DialogueReply, Exploration, GraphPatch, Source, SubmitDialogue, Task
 
 
 class SourceSearch(Protocol):
@@ -13,3 +13,13 @@ class ResearchEngine(Protocol):
         self, snapshot: Exploration, task: Task, search: SourceSearch,
         cancelled: Callable[[], bool],
     ) -> GraphPatch: ...
+
+
+class DialogueEngine(Protocol):
+    """B04 returns content; C validates versions/citations and persists the full turn.
+
+    snapshot includes the question, conditions, sources, graph and saved history.
+    respond must not save data or start a research task; research_goal is a proposal.
+    """
+
+    async def respond(self, snapshot: Exploration, request: SubmitDialogue) -> DialogueReply: ...

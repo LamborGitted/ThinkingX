@@ -26,7 +26,7 @@ interface ConditionPayload {
 /**
  * 提交一组新的适用条件。
  *
- * 约定的服务端契约（C05 落地前由离线样例模拟）：
+ * 服务端契约（fixture 模式在页面内模拟）：
  *   POST /api/v1/explorations/{id}/conditions
  *   body: { conditions, base_condition_version }
  *   200  -> 完整 Exploration（条件与 condition_version 均已更新）
@@ -53,7 +53,7 @@ async function postConditions(explorationId: string, payload: ConditionPayload):
 
 /**
  * 离线样例没有服务端，这里按同一套语义模拟“采用”：版本 +1、任务同步版本、其余快照不变。
- * 只用于 fixture 模式；后端接口接入后这条分支不再触发。
+ * 只用于 fixture 模式。
  */
 async function simulateAdoption(snapshot: Exploration, payload: ConditionPayload): Promise<Exploration> {
   await new Promise(resolve => setTimeout(resolve, 360))

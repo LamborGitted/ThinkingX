@@ -1,4 +1,5 @@
 import os
+from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 from typing import Annotated
 
@@ -7,10 +8,21 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 
 from contracts.models import Exploration, GraphPatch, Source
 from research.example import ExampleEngine
+from .dialogues import router as dialogues_router
+from .explorations import router
+from .store import recover_interrupted_tasks
 from .sources.fixture import EXAMPLES, FixtureSearch
 from .sources.zhihu import SearchError, ZhihuSearch
 
-app = FastAPI(title="Prism · 认知棱镜", version="0.1.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    recover_interrupted_tasks()
+    yield
+
+
+app = FastAPI(lifespan=lifespan, title="Prism · 认知棱镜", version="0.1.0")
+app.include_router(router)
+app.include_router(dialogues_router)
 
 
 @app.get("/healthz")
@@ -18,7 +30,7 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/api/v1/demo", response_model=Exploration)
+@app.get("/api/v1/demo", response_model=Exploration, response_model_exclude_unset=True)
 def demo() -> Exploration:
     return Exploration.model_validate_json((EXAMPLES / "exploration.json").read_bytes())
 
