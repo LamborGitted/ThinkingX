@@ -46,9 +46,16 @@ class Edge(WireModel):
     kind: Literal["addresses", "supports", "rebuts", "qualifies", "depends_on"]
 
 
+class Message(WireModel):
+    text: str
+    node_id: str | None
+    condition_version: int
+
+
 class Task(WireModel):
     id: str
     query: str
+    detail: str | None = None
     status: Literal["queued", "running", "completed", "cancelled", "failed"]
     condition_version: int = Field(ge=1)
 
@@ -63,6 +70,7 @@ class Exploration(WireModel):
     nodes: list[Node]
     edges: list[Edge]
     task: Task | None
+    messages: list[Message] = Field(default_factory=list)
 
 
 class GraphPatch(WireModel):
@@ -75,3 +83,23 @@ class GraphPatch(WireModel):
     add_edges: list[Edge]
     review_node_ids: list[str]
     reason: str
+
+
+class CreateExploration(WireModel):
+    question: str = Field(min_length=1, max_length=2000)
+    conditions: dict[str, str] = Field(default_factory=dict)
+
+
+class ChangeConditions(WireModel):
+    conditions: dict[str, str]
+    base_condition_version: int = Field(ge=1)
+
+
+class SubmitMessage(WireModel):
+    text: str = Field(min_length=1, max_length=4000)
+    node_id: str | None = None
+
+
+class StartResearch(WireModel):
+    query: str = Field(min_length=1, max_length=2000)
+    base_condition_version: int = Field(ge=1)

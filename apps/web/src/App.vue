@@ -31,6 +31,11 @@ interface EdgeView {
 const snapshot = ref<Exploration>()
 const selectedId = ref('')
 const expandedId = ref('')
+const locationPath = location.pathname
+const fixture = import.meta.env.MODE === 'fixture'
+const busy = ref(false)
+const researchQuery = ref('')
+const taskActive = computed(() => ['queued', 'running'].includes(snapshot.value?.task?.status ?? ''))
 const loading = ref(true)
 const error = ref('')
 const questionDraft = ref('')
@@ -578,16 +583,12 @@ async function load() {
   resetViewState()
 
   try {
-    const path = import.meta.env.MODE === 'fixture' ? '/exploration.json' : '/api/v1/demo'
-    const response = await fetch(path)
-    if (!response.ok) throw new Error(String(response.status))
-
-    const data: Exploration = await response.json()
-    snapshot.value = data
-    questionDraft.value = data.question
-    selectedId.value = data.nodes.find(node => node.basis === 'source')?.id ?? data.nodes[0]?.id ?? ''
-  } catch {
-    error.value = '无法读取探索样例。请检查前端开发服务，或稍后重试。'
+    const id = new URL(location.href).searchParams.get('exploration')
+    if (!fixture && !id) return
+    const data = await requestSnapshot(fixture ? '/exploration.json' : '/api/v1/explorations/' + encodeURIComponent(id!))
+    adopt(data)
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '无法读取探索。'
   } finally {
     loading.value = false
   }
@@ -598,26 +599,106 @@ async function load() {
   rebuildDraggables()
 }
 
-function openQuestion() {
-  if (!snapshot.value) {
-    void load()
-    return
+async function requestSnapshot(path: string, payload?: object): Promise<Exploration> {
+  const response = await fetch(path, payload ? {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  } : {})
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => ({}))).detail
+    throw new Error(typeof detail === 'string' ? detail : `请求失败（HTTP ${response.status}）`)
   }
-
-  if (questionDraft.value.trim() !== snapshot.value.question) {
-    questionNotice.value = '当前离线演示只包含这个问题，输入内容未提交。'
-    return
-  }
-
-  questionNotice.value = '已打开当前探索样例。'
-  selectedId.value = snapshot.value.nodes.find(node => node.basis === 'source')?.id ?? ''
+  return response.json()
 }
 
-function addLocalQuestion() {
+function adopt(data: Exploration) {
+  snapshot.value = data
+  questionDraft.value = data.question
+  selectedId.value = data.nodes.find(node => node.basis === 'source')?.id ?? data.nodes[0]?.id ?? ''
+  researchQuery.value = data.task?.query ?? ''
+}
+
+// Re-read only while a task is active. A late poll cannot replace a newer user action.
+watch(() => [snapshot.value?.id, snapshot.value?.task?.id, taskActive.value] as const, ([id, , active], _, cleanup) => {
+  if (fixture || !id || !active) return
+  let stopped = false
+  let timer: number
+  async function poll() {
+    const before = snapshot.value
+    if (!busy.value && !submittingConditions.value && !loading.value) {
+      try {
+        const data = await requestSnapshot('/api/v1/explorations/' + encodeURIComponent(id!))
+        if (!stopped && before === snapshot.value && !busy.value && !submittingConditions.value && !loading.value) {
+          snapshot.value = data
+        }
+      } catch {
+        // Transient disconnect: retry the read without resubmitting the task.
+      }
+    }
+    if (!stopped) timer = window.setTimeout(poll, 2000)
+  }
+  timer = window.setTimeout(poll, 1500)
+  cleanup(() => { stopped = true; window.clearTimeout(timer) })
+})
+
+async function openQuestion() {
+  if (fixture) {
+    questionNotice.value = questionDraft.value.trim() === snapshot.value?.question
+      ? '已打开当前探索样例。' : '当前离线演示只包含这个问题，输入内容未提交。'
+    return
+  }
+  const question = questionDraft.value.trim()
+  if (!question || busy.value) return
+  busy.value = true
+  questionNotice.value = '正在检索知乎材料并生成地图…'
+  try {
+    const body: components['schemas']['CreateExploration'] = {
+      question, conditions: { '研究目标': '了解主要观点', '适用范围': '不限' },
+    }
+    const data = await requestSnapshot('/api/v1/explorations', body)
+    const url = new URL(location.href)
+    url.searchParams.set('exploration', data.id)
+    history.replaceState(null, '', url)
+    resetViewState()
+    adopt(data)
+    conversationDraft.value = ''
+    questionNotice.value = '地图已保存'
+  } catch (cause) {
+    questionNotice.value = cause instanceof Error ? cause.message : '创建探索失败，请重试。'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function submitAction(suffix: string, payload: object): Promise<boolean> {
+  if (!snapshot.value || busy.value) return false
+  busy.value = true
+  try {
+    snapshot.value = await requestSnapshot(`/api/v1/explorations/${encodeURIComponent(snapshot.value.id)}/${suffix}`, payload)
+    return true
+  } catch (cause) {
+    showConditionNotice(cause instanceof Error ? cause.message : '提交失败，请重试。')
+    return false
+  } finally {
+    busy.value = false
+  }
+}
+
+async function addLocalQuestion() {
   const text = conversationDraft.value.trim()
   if (!text) return
-  localQuestions.value.push(text)
+  if (fixture) localQuestions.value.push(text)
+  else if (!await submitAction('messages', { text, node_id: selectedId.value || null })) return
   conversationDraft.value = ''
+}
+
+async function researchAction() {
+  const data = snapshot.value
+  if (!data) return
+  if (taskActive.value && data.task) {
+    await submitAction(`tasks/${encodeURIComponent(data.task.id)}/stop`, {})
+  } else if (researchQuery.value.trim()) {
+    await submitAction('tasks', { query: researchQuery.value.trim(), base_condition_version: data.condition_version })
+  }
 }
 
 function changeZoom(amount: number) {
@@ -682,7 +763,7 @@ async function submitConditionsDraft() {
     showConditionNotice(`条件 v${adopted.condition_version} 已采用，之后的补查按新条件进行。`)
   } catch (cause) {
     conditionError.value = cause instanceof ConditionConflictError
-      ? '条件已在别处更新，请重新载入样例后再修改。'
+      ? '条件已在别处更新，请重新载入探索后再修改。'
       : '提交条件失败，请稍后重试。'
   } finally {
     submittingConditions.value = false
@@ -762,9 +843,9 @@ onBeforeUnmount(() => {
         <span class="context-dot"></span>
         <span>探索工作区</span>
         <span class="context-separator">/</span>
-        <span>离线样例</span>
+        <span>{{ fixture ? '离线样例' : '知乎研究' }}</span>
       </div>
-      <button class="quiet-button" type="button" :disabled="loading" @click="load">重新载入样例</button>
+      <button class="quiet-button" type="button" v-if="snapshot" :disabled="loading || busy || submittingConditions" @click="load">重新载入</button>
     </header>
 
     <section v-if="loading" class="state-screen" aria-live="polite">
@@ -773,22 +854,23 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-else-if="error" class="state-screen error-screen" role="alert">
-      <h1>探索样例暂不可用</h1>
+      <h1>探索暂不可用</h1>
       <p>{{ error }}</p>
       <button class="primary-button" type="button" @click="load">重试载入</button>
+      <a v-if="!fixture" :href="locationPath">开始新探索</a>
     </section>
 
-    <template v-else-if="snapshot">
+    <template v-else>
       <section class="question-bar" aria-label="当前探索问题">
         <div class="question-editor">
           <label for="question">探索问题</label>
           <form class="question-form" @submit.prevent="openQuestion">
-            <input id="question" v-model="questionDraft" autocomplete="off" :disabled="loading">
-            <button class="primary-button" type="submit">打开样例</button>
+            <input id="question" v-model="questionDraft" autocomplete="off" placeholder="输入想研究的问题" maxlength="2000" :disabled="busy || submittingConditions">
+            <button class="primary-button" type="submit" :disabled="busy || submittingConditions || !questionDraft.trim()">{{ fixture ? '打开样例' : busy ? '处理中…' : '生成地图' }}</button>
           </form>
           <p v-if="questionNotice" class="question-notice" role="status">{{ questionNotice }}</p>
         </div>
-        <div class="conditions" aria-label="当前采用的探索条件">
+        <div v-if="snapshot" class="conditions" aria-label="当前采用的探索条件">
           <button
             v-for="([label, value]) in Object.entries(snapshot.conditions)"
             :key="label"
@@ -796,7 +878,7 @@ onBeforeUnmount(() => {
             class="condition condition-trigger"
             aria-haspopup="dialog"
             :title="`修改${label}`"
-            @click="openConditions(label, $event)"
+            :disabled="busy" @click="openConditions(label, $event)"
           >
             <span>{{ label }}</span>
             <strong>{{ value }}</strong>
@@ -807,7 +889,7 @@ onBeforeUnmount(() => {
             aria-haspopup="dialog"
             :aria-label="`修改目标与适用条件（当前条件 v${snapshot.condition_version}）`"
             title="修改目标与适用条件"
-            @click="openConditions(undefined, $event)"
+            :disabled="busy" @click="openConditions(undefined, $event)"
           >
             <span>条件 v{{ snapshot.condition_version }}</span>
             <strong>调整</strong>
@@ -815,6 +897,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
+      <template v-if="snapshot">
       <section id="workspace" class="workspace-grid" aria-label="观点探索工作区">
         <section class="map-panel" aria-labelledby="map-title">
           <header class="panel-heading map-heading">
@@ -938,7 +1021,7 @@ onBeforeUnmount(() => {
           </div>
           <footer class="map-caption">
             <span><i class="facet-caption"><b></b><b></b><b></b></i>观点、来源与推断分层呈现</span>
-            <span>样例数据 · 非真实检索结果</span>
+            <span>{{ fixture ? '样例数据 · 非真实检索结果' : '知乎搜索 · ' + snapshot.sources.length + ' 条材料' }}</span>
           </footer>
         </section>
 
@@ -997,14 +1080,14 @@ onBeforeUnmount(() => {
             <strong>围绕当前观点继续追问</strong>
           </div>
           <div class="conversation-content">
-            <div v-if="localQuestions.length" class="local-messages" aria-live="polite">
-              <p v-for="(message, index) in localQuestions" :key="`${index}-${message}`">{{ message }}</p>
+            <div v-if="localQuestions.length || snapshot.messages?.length" class="local-messages" aria-live="polite">
+              <p v-for="(message, index) in (fixture ? localQuestions : (snapshot.messages ?? []).map(item => item.text))" :key="`${index}-${message}`">{{ message }}</p>
             </div>
             <form class="conversation-form" @submit.prevent="addLocalQuestion">
               <input v-model="conversationDraft" :aria-label="selected ? `围绕节点“${selected.text}”提问` : '输入探索问题'" placeholder="例如：为什么这个前提需要复查？">
-              <button class="send-button" type="submit" :disabled="!conversationDraft.trim()">记录问题</button>
+              <button class="send-button" type="submit" :disabled="busy || !conversationDraft.trim()">记录问题</button>
             </form>
-            <span class="local-note">问题仅保存在当前页面，尚未发送给研究引擎</span>
+            <span class="local-note">{{ fixture ? '问题仅保存在当前页面' : '追问随探索保存，可在研究任务中发起补查。' }}</span>
           </div>
         </div>
 
@@ -1013,6 +1096,11 @@ onBeforeUnmount(() => {
             <strong>研究任务</strong>
             <span class="task-query">{{ snapshot.task?.query ?? '暂无进行中的研究' }}</span>
           </div>
+          <form v-if="!fixture" class="conversation-form" @submit.prevent="researchAction">
+            <input v-model="researchQuery" aria-label="补查问题" placeholder="输入要补查的问题" :disabled="busy || taskActive">
+            <button type="submit" :disabled="busy || (!taskActive && !researchQuery.trim())">{{ taskActive ? '停止补查' : '开始补查' }}</button>
+          </form>
+          <p v-if="snapshot.task?.detail" role="status">{{ snapshot.task.detail }}</p>
           <div class="task-state">
             <span class="task-indicator" :class="`task-${snapshot.task?.status ?? 'queued'}`"></span>
             <span>{{ snapshot.task ? statusLabels[snapshot.task.status] : '等待研究目标' }}</span>
@@ -1021,6 +1109,7 @@ onBeforeUnmount(() => {
         </aside>
       </section>
 
+      </template>
       <div v-if="copyNotice" class="copy-toast" role="status">{{ copyNotice }}</div>
       <div v-if="conditionNotice" class="condition-toast" role="status">{{ conditionNotice }}</div>
     </template>
