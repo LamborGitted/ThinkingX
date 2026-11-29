@@ -1,22 +1,63 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { gsap } from 'gsap'
+import { Draggable } from 'gsap/Draggable'
+import { InertiaPlugin } from 'gsap/InertiaPlugin'
 import type { components } from './api.generated'
+
+gsap.registerPlugin(Draggable, InertiaPlugin)
 
 type Exploration = components['schemas']['Exploration']
 type Node = Exploration['nodes'][number]
+type Edge = Exploration['edges'][number]
+
+interface Point {
+  x: number
+  y: number
+}
+
+interface EdgeView {
+  edge: Edge
+  origin: Point
+  target: Point
+  originBasis: Node['basis']
+  targetBasis: Node['basis']
+  originOffset: Point
+  targetOffset: Point
+}
 
 const snapshot = ref<Exploration>()
 const selectedId = ref('')
+const expandedId = ref('')
 const loading = ref(true)
 const error = ref('')
 const questionDraft = ref('')
 const questionNotice = ref('')
 const conversationDraft = ref('')
 const localQuestions = ref<string[]>([])
+const zoom = ref(1)
+const collapsedIds = ref<Set<string>>(new Set())
+const dragOffsets = reactive(new Map<string, Point>())
+const stageSize = ref({ w: 800, h: 520 })
+const stageEl = ref<HTMLElement>()
+const focusCardEl = ref<HTMLElement>()
 const viewportWidth = ref(window.innerWidth)
 
+const shellEls = new Map<string, HTMLElement>()
+let draggables: Draggable[] = []
+let stageObserver: ResizeObserver | undefined
+let focusTween: gsap.core.Tween | undefined
+let closingFocus = false
+let lastFocused: HTMLElement | null = null
+
+const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
 const selected = computed(() => snapshot.value?.nodes.find(node => node.id === selectedId.value))
+const expandedNode = computed(() => snapshot.value?.nodes.find(node => node.id === expandedId.value))
+const nodeById = computed(() => new Map((snapshot.value?.nodes ?? []).map(node => [node.id, node])))
 const sources = computed(() => snapshot.value?.sources.filter(source => selected.value?.source_ids.includes(source.id)) ?? [])
+const focusSources = computed(() => snapshot.value?.sources.filter(source => expandedNode.value?.source_ids.includes(source.id)) ?? [])
+
 const nodeLabels: Record<Node['basis'], string> = {
   user_input: '研究问题',
   source: '来源概括',
@@ -37,55 +78,434 @@ const statusLabels: Record<NonNullable<Exploration['task']>['status'], string> =
   cancelled: '已停止',
   failed: '研究失败',
 }
-
-const positions: Record<string, { x: number; y: number }> = {
-  q1: { x: 51, y: 23 },
-  c1: { x: 25, y: 61 },
-  p1: { x: 72, y: 68 },
+const relationKinds: Edge['kind'][] = ['addresses', 'supports', 'rebuts', 'qualifies', 'depends_on']
+const relationLabels: Record<Edge['kind'], string> = {
+  addresses: '回应',
+  supports: '支持',
+  rebuts: '反驳',
+  qualifies: '限定',
+  depends_on: '依赖',
+}
+const relationColors: Record<Edge['kind'], string> = {
+  addresses: '#9fb4c7',
+  supports: '#6ed4bc',
+  rebuts: '#ff977c',
+  qualifies: '#e3c46a',
+  depends_on: '#adadff',
 }
 
-const graphNodes = computed(() => (snapshot.value?.nodes ?? []).map((node, index) => ({
-  node,
-  position: positions[node.id] ?? { x: 22 + (index % 3) * 28, y: 44 + Math.floor(index / 3) * 20 },
-})))
+const layerOrder: Node['basis'][] = ['user_input', 'source', 'inference']
 
-const graphEdges = computed(() => {
-  const nodes = new Map(graphNodes.value.map(item => [item.node.id, item.position]))
-  return (snapshot.value?.edges ?? []).flatMap(edge => {
-    const origin = nodes.get(edge.origin)
-    const target = nodes.get(edge.target)
-    return origin && target ? [{ edge, origin, target }] : []
+// Order nodes inside each fixed layer so related nodes sit next to each other.
+// A barycenter sweep keeps edges short without letting layout leak into the data.
+const orderedNodes = computed(() => {
+  const nodes = snapshot.value?.nodes ?? []
+  const edges = snapshot.value?.edges ?? []
+  const groups = new Map<Node['basis'], Node[]>(layerOrder.map(layer => [layer, [] as Node[]]))
+  for (const node of nodes) groups.get(node.basis)?.push(node)
+
+  const neighbors = new Map<string, string[]>()
+  for (const edge of edges) {
+    neighbors.set(edge.origin, [...(neighbors.get(edge.origin) ?? []), edge.target])
+    neighbors.set(edge.target, [...(neighbors.get(edge.target) ?? []), edge.origin])
+  }
+
+  const rank = new Map<string, number>()
+  for (const layer of layerOrder) {
+    ;(groups.get(layer) ?? []).forEach((node, index) => rank.set(node.id, index))
+  }
+
+  const barycenter = (node: Node) => {
+    const ranked = (neighbors.get(node.id) ?? [])
+      .map(id => rank.get(id))
+      .filter((value): value is number => value !== undefined)
+    return ranked.length ? ranked.reduce((sum, value) => sum + value, 0) / ranked.length : rank.get(node.id) ?? 0
+  }
+
+  const sweep = (order: Node['basis'][]) => {
+    for (const layer of order) {
+      const group = groups.get(layer)
+      if (!group) continue
+      group.sort((a, b) => barycenter(a) - barycenter(b) || (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0))
+      group.forEach((node, index) => rank.set(node.id, index))
+    }
+  }
+  sweep(layerOrder)
+  sweep([...layerOrder].reverse())
+
+  return layerOrder.flatMap(layer => groups.get(layer) ?? [])
+})
+
+const mobileLayout = computed(() => viewportWidth.value <= 700)
+
+const layerX = computed<Record<Node['basis'], number>>(() => mobileLayout.value
+  ? { user_input: 50, source: 50, inference: 50 }
+  : { user_input: 18, source: 50, inference: 82 })
+
+const layerCounts = computed(() => {
+  const counts: Record<Node['basis'], number> = { user_input: 0, source: 0, inference: 0 }
+  for (const node of snapshot.value?.nodes ?? []) counts[node.basis] += 1
+  return counts
+})
+
+const canvasHeight = computed(() => {
+  if (mobileLayout.value) {
+    const count = Math.max(1, snapshot.value?.nodes.length ?? 1)
+    return Math.max(420, 96 + count * 128)
+  }
+  const tallestLayer = Math.max(1, ...Object.values(layerCounts.value))
+  return Math.max(390, 96 + tallestLayer * 128)
+})
+
+const graphNodes = computed(() => {
+  const nodes = orderedNodes.value
+  const layerIndexes: Record<Node['basis'], number> = { user_input: 0, source: 0, inference: 0 }
+
+  if (mobileLayout.value) {
+    const stackHeight = 76 + Math.max(0, nodes.length - 1) * 128
+    const top = (canvasHeight.value - stackHeight) / 2
+    return nodes.map((node, index) => ({
+      node,
+      position: {
+        x: 50,
+        y: ((top + index * 128 + 38) / canvasHeight.value) * 100,
+      },
+    }))
+  }
+
+  return nodes.map(node => {
+    const index = layerIndexes[node.basis]
+    layerIndexes[node.basis] += 1
+    const count = layerCounts.value[node.basis]
+    const stackHeight = 76 + (count - 1) * 128
+    const top = (canvasHeight.value - stackHeight) / 2
+    const y = top + index * 128 + 38
+    return { node, position: { x: layerX.value[node.basis], y: (y / canvasHeight.value) * 100 } }
   })
 })
 
-function edgePath({ origin, target }: { origin: { x: number; y: number }; target: { x: number; y: number } }) {
-  const deltaX = target.x - origin.x
-  const deltaY = target.y - origin.y
-  const halfNodeWidth = viewportWidth.value <= 390 ? 168 : viewportWidth.value <= 700 ? 160 : 125
-  const halfNodeHeight = 52
-  const horizontalGap = Math.abs(deltaX * 8) - halfNodeWidth * 2
-  const verticalGap = Math.abs(deltaY * 5.2) - halfNodeHeight * 2
-  const startX = origin.x * 8
-  const startY = origin.y * 5.2
-  const endX = target.x * 8
-  const endY = target.y * 5.2
+const graphEdges = computed<EdgeView[]>(() => {
+  const nodes = new Map(graphNodes.value.map(item => [item.node.id, item]))
+  return (snapshot.value?.edges ?? []).flatMap(edge => {
+    const origin = nodes.get(edge.origin)
+    const target = nodes.get(edge.target)
+    if (!origin || !target) return []
+    return [{
+      edge,
+      origin: origin.position,
+      target: target.position,
+      originBasis: origin.node.basis,
+      targetBasis: target.node.basis,
+      originOffset: dragOffsets.get(edge.origin) ?? { x: 0, y: 0 },
+      targetOffset: dragOffsets.get(edge.target) ?? { x: 0, y: 0 },
+    }]
+  })
+})
 
-  if (horizontalGap > verticalGap) {
+const descendants = (nodeId: string, visited = new Set<string>()): string[] => {
+  if (visited.has(nodeId)) return []
+  visited.add(nodeId)
+  const children = (snapshot.value?.edges ?? [])
+    .filter(edge => edge.target === nodeId)
+    .map(edge => edge.origin)
+    .filter(childId => !visited.has(childId))
+  return children.flatMap(childId => [childId, ...descendants(childId, visited)])
+}
+
+const hiddenNodeIds = computed(() => {
+  const edges = snapshot.value?.edges ?? []
+  const collapsed = collapsedIds.value
+  if (!collapsed.size) return new Set<string>()
+
+  const hidden = new Set<string>()
+  for (const nodeId of collapsed) {
+    for (const childId of descendants(nodeId)) hidden.add(childId)
+  }
+
+  // A branch stays visible when it also supports a node outside the folded branch.
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const nodeId of hidden) {
+      const rescued = edges.some(edge =>
+        edge.origin === nodeId && !hidden.has(edge.target) && !collapsed.has(edge.target),
+      )
+      if (rescued) {
+        hidden.delete(nodeId)
+        changed = true
+      }
+    }
+  }
+
+  return hidden
+})
+
+const visibleGraphNodes = computed(() => graphNodes.value.filter(item => !hiddenNodeIds.value.has(item.node.id)))
+const visibleNodeIds = computed(() => new Set(visibleGraphNodes.value.map(item => item.node.id)))
+const visibleGraphEdges = computed(() => graphEdges.value.filter(({ edge }) =>
+  visibleNodeIds.value.has(edge.origin) && visibleNodeIds.value.has(edge.target),
+))
+const selectedHasChildren = computed(() => snapshot.value?.edges.some(edge => edge.target === selectedId.value) ?? false)
+const selectedBranchCollapsed = computed(() => collapsedIds.value.has(selectedId.value))
+const hasOffsets = computed(() => dragOffsets.size > 0)
+
+const focusRelations = computed(() => {
+  const node = expandedNode.value
+  const relations: Array<{ id: string; kind: Edge['kind']; direction: 'out' | 'in'; text: string }> = []
+  if (!node) return relations
+  for (const edge of snapshot.value?.edges ?? []) {
+    if (edge.origin === node.id) {
+      relations.push({
+        id: `${edge.id}-out`,
+        kind: edge.kind,
+        direction: 'out',
+        text: nodeById.value.get(edge.target)?.text ?? '',
+      })
+    } else if (edge.target === node.id) {
+      relations.push({
+        id: `${edge.id}-in`,
+        kind: edge.kind,
+        direction: 'in',
+        text: nodeById.value.get(edge.origin)?.text ?? '',
+      })
+    }
+  }
+  return relations
+})
+
+function hiddenCount(nodeId: string) {
+  const hidden = hiddenNodeIds.value
+  return descendants(nodeId).filter(childId => hidden.has(childId)).length
+}
+
+function toggleBranch(nodeId: string) {
+  const next = new Set(collapsedIds.value)
+  if (next.has(nodeId)) next.delete(nodeId)
+  else next.add(nodeId)
+  collapsedIds.value = next
+
+  if (next.has(nodeId) && hiddenNodeIds.value.has(selectedId.value)) selectedId.value = nodeId
+  if (hiddenNodeIds.value.has(expandedId.value)) void closeFocus(true)
+}
+
+const round = (value: number) => Math.round(value * 10) / 10
+
+function nodeHalfSize(nodeId: string) {
+  const shell = shellEls.get(nodeId)
+  const width = (shell?.offsetWidth ?? 0) / 2
+  const height = (shell?.offsetHeight ?? 0) / 2
+  return {
+    w: width || (viewportWidth.value <= 700 ? 95 : 117),
+    h: height || 39,
+  }
+}
+
+function edgePath({ edge, origin, target, originOffset, targetOffset }: EdgeView) {
+  const width = stageSize.value.w || 800
+  const height = stageSize.value.h || 520
+  const startX = (origin.x / 100) * width + originOffset.x
+  const startY = (origin.y / 100) * height + originOffset.y
+  const endX = (target.x / 100) * width + targetOffset.x
+  const endY = (target.y / 100) * height + targetOffset.y
+  const deltaX = endX - startX
+  const deltaY = endY - startY
+
+  if (Math.abs(deltaX) < 1 && Math.abs(deltaY) < 1) return ''
+
+  const from = nodeHalfSize(edge.origin)
+  const to = nodeHalfSize(edge.target)
+
+  if (Math.abs(deltaX) >= Math.abs(deltaY)) {
     const direction = Math.sign(deltaX)
-    return `M ${startX + direction * halfNodeWidth} ${startY} L ${endX - direction * halfNodeWidth} ${endY}`
+    const fromX = startX + direction * (from.w + 3)
+    const toX = endX - direction * (to.w + 3)
+    const clampedToX = direction > 0 ? Math.max(toX, fromX + 6) : Math.min(toX, fromX - 6)
+    return `M ${round(fromX)} ${round(startY)} L ${round(clampedToX)} ${round(endY)}`
   }
 
   const direction = Math.sign(deltaY)
-  const startEdgeY = startY + direction * halfNodeHeight
-  const endEdgeY = endY - direction * halfNodeHeight
-  const controlY = (startEdgeY + endEdgeY) / 2
-  return `M ${startX} ${startEdgeY} C ${startX} ${controlY}, ${endX} ${controlY}, ${endX} ${endEdgeY}`
+  const fromY = startY + direction * (from.h + 3)
+  const toY = endY - direction * (to.h + 3)
+  const controlY = (fromY + toY) / 2
+  return `M ${round(startX)} ${round(fromY)} C ${round(startX)} ${round(controlY)}, ${round(endX)} ${round(controlY)}, ${round(endX)} ${round(toY)}`
+}
+
+function updateStageSize() {
+  const element = stageEl.value
+  if (!element) return
+  stageSize.value = { w: element.clientWidth || 800, h: element.clientHeight || 520 }
+}
+
+function setShellEl(nodeId: string, element: unknown) {
+  if (element instanceof HTMLElement) shellEls.set(nodeId, element)
+  else shellEls.delete(nodeId)
+}
+
+function setOffset(nodeId: string, x: number, y: number) {
+  const previous = dragOffsets.get(nodeId)
+  if (previous && Math.abs(previous.x - x) < 0.1 && Math.abs(previous.y - y) < 0.1) return
+  dragOffsets.set(nodeId, { x, y })
+}
+
+function rebuildDraggables() {
+  for (const draggable of draggables) draggable.kill()
+  draggables = []
+
+  for (const { node } of visibleGraphNodes.value) {
+    const shell = shellEls.get(node.id)
+    if (!shell) continue
+    const offset = dragOffsets.get(node.id)
+    gsap.set(shell, {
+      xPercent: -50,
+      yPercent: -50,
+      x: offset?.x ?? 0,
+      y: offset?.y ?? 0,
+    })
+  }
+
+  const stage = stageEl.value
+  if (!stage || zoom.value !== 1 || prefersReducedMotion()) return
+
+  for (const { node } of visibleGraphNodes.value) {
+    const shell = shellEls.get(node.id)
+    const grip = shell?.querySelector<HTMLElement>('.node-grip')
+    if (!shell || !grip) continue
+
+    const [draggable] = Draggable.create(shell, {
+      trigger: grip,
+      type: 'x,y',
+      inertia: true,
+      bounds: stage,
+      edgeResistance: 0.85,
+      onPress() {
+        shell.classList.add('is-dragging')
+      },
+      onDrag(this: Draggable) {
+        setOffset(node.id, this.x, this.y)
+      },
+      onThrowUpdate(this: Draggable) {
+        setOffset(node.id, this.x, this.y)
+      },
+      onRelease() {
+        shell.classList.remove('is-dragging')
+      },
+      onThrowComplete() {
+        shell.classList.remove('is-dragging')
+      },
+    })
+    if (draggable) draggables.push(draggable)
+  }
+}
+
+function resetPositions() {
+  if (!dragOffsets.size) return
+  const entries = [...dragOffsets.entries()]
+
+  for (const draggable of draggables) draggable.kill()
+  draggables = []
+
+  for (const [nodeId, offset] of entries) {
+    const shell = shellEls.get(nodeId)
+    const proxy = { x: offset.x, y: offset.y }
+    gsap.to(proxy, {
+      x: 0,
+      y: 0,
+      duration: 0.55,
+      ease: 'power3.out',
+      onUpdate: () => setOffset(nodeId, proxy.x, proxy.y),
+      onComplete: () => dragOffsets.delete(nodeId),
+    })
+    if (shell) gsap.to(shell, { x: 0, y: 0, duration: 0.55, ease: 'power3.out' })
+  }
+
+  gsap.delayedCall(0.62, () => rebuildDraggables())
+}
+
+function selectNode(nodeId: string) {
+  selectedId.value = nodeId
+}
+
+async function openFocus(nodeId: string) {
+  if (expandedId.value === nodeId) return
+  expandedId.value = nodeId
+  selectedId.value = nodeId
+  lastFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  document.body.style.overflow = 'hidden'
+
+  await nextTick()
+  const card = focusCardEl.value
+  if (!card) return
+  card.focus({ preventScroll: true })
+
+  const shell = shellEls.get(nodeId)
+  if (!shell || prefersReducedMotion()) return
+
+  const from = shell.getBoundingClientRect()
+  const to = card.getBoundingClientRect()
+  focusTween?.kill()
+  focusTween = gsap.fromTo(card, {
+    x: from.left - to.left,
+    y: from.top - to.top,
+    scale: Math.max(0.1, from.width / to.width),
+    opacity: 0.5,
+  }, {
+    x: 0,
+    y: 0,
+    scale: 1,
+    opacity: 1,
+    duration: 0.42,
+    ease: 'power3.out',
+    clearProps: 'transform,opacity',
+  })
+}
+
+async function closeFocus(immediate = false) {
+  if (!expandedId.value || closingFocus) return
+  const nodeId = expandedId.value
+  const card = focusCardEl.value
+  const shell = shellEls.get(nodeId)
+  const shouldAnimate = !immediate && !!card && !!shell && !prefersReducedMotion()
+
+  if (shouldAnimate && card && shell) {
+    closingFocus = true
+    focusTween?.kill()
+    const from = card.getBoundingClientRect()
+    const to = shell.getBoundingClientRect()
+    await new Promise<void>(resolve => {
+      focusTween = gsap.to(card, {
+        x: to.left - from.left,
+        y: to.top - from.top,
+        scale: Math.max(0.1, to.width / from.width),
+        opacity: 0,
+        duration: 0.28,
+        ease: 'power2.in',
+        onComplete: resolve,
+      })
+    })
+    closingFocus = false
+  }
+
+  expandedId.value = ''
+  document.body.style.overflow = ''
+  if (!immediate) {
+    const trigger = shell?.querySelector<HTMLElement>('.node-expand')
+    ;(trigger ?? lastFocused)?.focus({ preventScroll: true })
+  }
+}
+
+function resetViewState() {
+  expandedId.value = ''
+  collapsedIds.value = new Set()
+  dragOffsets.clear()
+  document.body.style.overflow = ''
+  for (const shell of shellEls.values()) gsap.set(shell, { x: 0, y: 0 })
 }
 
 async function load() {
   loading.value = true
   error.value = ''
   questionNotice.value = ''
+  resetViewState()
 
   try {
     const path = import.meta.env.MODE === 'fixture' ? '/exploration.json' : '/api/v1/demo'
@@ -101,6 +521,11 @@ async function load() {
   } finally {
     loading.value = false
   }
+
+  // The map only mounts after the loading screen clears, so measure it then.
+  await nextTick()
+  updateStageSize()
+  rebuildDraggables()
 }
 
 function openQuestion() {
@@ -125,16 +550,62 @@ function addLocalQuestion() {
   conversationDraft.value = ''
 }
 
+function changeZoom(amount: number) {
+  zoom.value = Math.max(0.7, Math.min(1.6, Math.round((zoom.value + amount) * 100) / 100))
+}
+
+function toggleSelectedBranch() {
+  if (!selectedHasChildren.value) return
+  toggleBranch(selectedId.value)
+}
+
 function updateViewportWidth() {
   viewportWidth.value = window.innerWidth
+  void nextTick(() => {
+    updateStageSize()
+    rebuildDraggables()
+  })
 }
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && expandedId.value) {
+    event.preventDefault()
+    void closeFocus()
+  }
+}
+
+watch([zoom, visibleGraphNodes], () => {
+  void nextTick(rebuildDraggables)
+}, { flush: 'post' })
+
+watch(canvasHeight, () => {
+  void nextTick(updateStageSize)
+})
 
 onMounted(() => {
   void load()
   window.addEventListener('resize', updateViewportWidth)
+  window.addEventListener('keydown', onKeydown)
+  watch(stageEl, element => {
+    stageObserver?.disconnect()
+    stageObserver = undefined
+    if (!element) return
+    stageObserver = new ResizeObserver(updateStageSize)
+    stageObserver.observe(element)
+    updateStageSize()
+  }, { immediate: true })
 })
 
-onBeforeUnmount(() => window.removeEventListener('resize', updateViewportWidth))
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', updateViewportWidth)
+  window.removeEventListener('keydown', onKeydown)
+  stageObserver?.disconnect()
+  for (const draggable of draggables) draggable.kill()
+  draggables = []
+  focusTween?.kill()
+  gsap.killTweensOf('.node-shell')
+  document.body.style.overflow = ''
+})
 </script>
 
 <template>
@@ -193,42 +664,120 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateViewportWidth))
             <div>
               <h1 id="map-title">认知地图</h1>
             </div>
-            <div class="map-count"><strong>{{ snapshot.nodes.length }}</strong><span>个节点</span><i></i><strong>{{ snapshot.edges.length }}</strong><span>条关系</span></div>
+            <div class="map-tools" aria-label="地图操作">
+              <button type="button" aria-label="缩小地图" title="缩小地图" :disabled="zoom <= 0.7" @click="changeZoom(-0.1)">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" /></svg>
+              </button>
+              <output class="zoom-level" aria-live="polite">{{ Math.round(zoom * 100) }}%</output>
+              <button type="button" aria-label="放大地图" title="放大地图" :disabled="zoom >= 1.6" @click="changeZoom(0.1)">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 4v12" /></svg>
+              </button>
+              <button type="button" aria-label="重置缩放" title="重置缩放" :disabled="zoom === 1" @click="zoom = 1">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 8A6 6 0 1 1 4 11M4.5 4.5V8H8" /></svg>
+              </button>
+              <button type="button" aria-label="复位卡片位置" title="复位卡片位置" :disabled="!hasOffsets" @click="resetPositions">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.2" /><path d="M10 2.5v3M10 14.5v3M2.5 10h3M14.5 10h3" /></svg>
+              </button>
+              <button class="branch-toggle" type="button" :disabled="!selectedHasChildren"
+                :aria-pressed="selectedBranchCollapsed"
+                :aria-label="selectedBranchCollapsed ? '展开选中节点的分支' : '收起选中节点的分支'"
+                :title="selectedBranchCollapsed ? '展开选中节点的分支' : '收起选中节点的分支'"
+                @click="toggleSelectedBranch">
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path :d="selectedBranchCollapsed ? 'm5 11 5-5 5 5' : 'm5 7 5 5 5-5'" />
+                </svg>
+              </button>
+            </div>
+            <div class="map-count">
+              <strong>{{ visibleGraphNodes.length }}</strong>
+              <span v-if="hiddenNodeIds.size">/ {{ snapshot.nodes.length }}</span><span>个节点</span><i></i>
+              <strong>{{ visibleGraphEdges.length }}</strong>
+              <span v-if="hiddenNodeIds.size">/ {{ snapshot.edges.length }}</span><span>条关系</span>
+              <span v-if="hiddenNodeIds.size" class="fold-summary">已折叠 {{ hiddenNodeIds.size }}</span>
+            </div>
           </header>
 
-          <div class="map-legend" aria-label="地图图例">
+          <div class="map-legend" aria-label="节点图例">
             <span><i class="legend-mark source-mark"></i>来源观点</span>
             <span><i class="legend-mark inference-mark"></i>AI 推断</span>
             <span><i class="legend-mark question-mark"></i>研究问题</span>
           </div>
+          <div class="relation-legend" aria-label="关系图例">
+            <span v-for="kind in relationKinds" :key="kind" :class="`line-${kind}`"><i></i>{{ relationLabels[kind] }}</span>
+          </div>
 
-          <div class="map-canvas" aria-label="可选择的观点关系图">
-            <svg class="relations" viewBox="0 0 800 520" preserveAspectRatio="none" aria-hidden="true">
-              <path
-                v-for="{ edge, origin, target } in graphEdges"
-                :key="edge.id"
-                :d="edgePath({ origin, target })"
-                :class="['relation-line', `relation-${edge.kind}`, { active: edge.origin === selectedId || edge.target === selectedId }]"
-              />
-            </svg>
+          <div class="map-canvas" aria-label="可缩放、可拖动和展开的分层观点关系图">
+            <div ref="stageEl" class="map-stage" :style="{ zoom, height: `${canvasHeight}px` }" @click.self="selectedId = ''">
+              <svg class="relations" :viewBox="`0 0 ${stageSize.w} ${stageSize.h}`" preserveAspectRatio="none" aria-hidden="true">
+                <defs>
+                  <marker
+                    v-for="kind in relationKinds"
+                    :id="`relation-arrow-${kind}`"
+                    :key="kind"
+                    viewBox="0 0 8 8"
+                    refX="7.2"
+                    refY="4"
+                    markerWidth="7"
+                    markerHeight="7"
+                    orient="auto-start-reverse"
+                    markerUnits="userSpaceOnUse"
+                  >
+                    <path d="M0.5 0.8 7.4 4 0.5 7.2Z" :fill="relationColors[kind]" />
+                  </marker>
+                </defs>
+                <path
+                  v-for="item in visibleGraphEdges"
+                  :key="item.edge.id"
+                  :d="edgePath(item)"
+                  :marker-end="`url(#relation-arrow-${item.edge.kind})`"
+                  :class="['relation-line', `relation-${item.edge.kind}`, { active: item.edge.origin === selectedId || item.edge.target === selectedId }]"
+                />
+              </svg>
 
-            <button
-              v-for="{ node, position } in graphNodes"
-              :key="node.id"
-              class="map-node"
-              :class="[`node-${node.basis}`, { selected: selectedId === node.id, 'needs-review': node.needs_review }]"
-              :style="{ left: `${position.x}%`, top: `${position.y}%` }"
-              :aria-pressed="selectedId === node.id"
-              @click="selectedId = node.id"
-            >
-              <span class="node-layer"><i></i><i></i><i></i></span>
-              <span class="node-content">
-                <span class="node-kind">{{ nodeLabels[node.basis] }}<template v-if="node.needs_review"> · 待复查</template></span>
-                <span class="node-text">{{ node.text }}</span>
-              </span>
-            </button>
+              <div
+                v-for="{ node, position } in visibleGraphNodes"
+                :key="node.id"
+                :ref="element => setShellEl(node.id, element)"
+                class="node-shell"
+                :class="{ selected: selectedId === node.id, expanded: expandedId === node.id }"
+                :style="{ left: `${position.x}%`, top: `${position.y}%` }"
+              >
+                <button
+                  type="button"
+                  class="map-node"
+                  :class="[`node-${node.basis}`, { selected: selectedId === node.id, 'needs-review': node.needs_review, collapsed: collapsedIds.has(node.id) }]"
+                  :aria-pressed="selectedId === node.id"
+                  :aria-label="`选择观点：${node.text}`"
+                  @click="selectNode(node.id)"
+                  @dblclick="openFocus(node.id)"
+                >
+                  <span class="node-grip node-layer" aria-hidden="true" title="拖动卡片重新排布"><i></i><i></i><i></i></span>
+                  <span class="node-content">
+                    <span class="node-kind">{{ nodeLabels[node.basis] }} · {{ kindLabels[node.kind] }}<template v-if="node.needs_review"> · 待复查</template></span>
+                    <span class="node-text">{{ node.text }}</span>
+                  </span>
+                </button>
 
-            <span v-if="!snapshot.nodes.length" class="empty-map">当前探索还没有观点节点。</span>
+                <button
+                  v-if="hiddenCount(node.id)"
+                  type="button"
+                  class="node-fold"
+                  :aria-label="`展开 ${hiddenCount(node.id)} 个被折叠的节点`"
+                  @click.stop="toggleBranch(node.id)"
+                >+{{ hiddenCount(node.id) }}</button>
+
+                <button
+                  type="button"
+                  class="node-expand"
+                  :aria-expanded="expandedId === node.id"
+                  :aria-label="`展开「${node.text}」的详情`"
+                  title="展开详情"
+                  @click.stop="openFocus(node.id)"
+                >展开</button>
+              </div>
+
+              <span v-if="!visibleGraphNodes.length" class="empty-map">当前探索还没有观点节点。</span>
+            </div>
           </div>
           <footer class="map-caption">
             <span><i class="facet-caption"><b></b><b></b><b></b></i>观点、来源与推断分层呈现</span>
@@ -313,6 +862,55 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateViewportWidth))
         </aside>
       </section>
     </template>
+    <Teleport to="body">
+      <div v-if="expandedNode" class="node-focus-layer" @click.self="closeFocus()">
+        <article
+          ref="focusCardEl"
+          class="node-focus-card"
+          :class="`focus-${expandedNode.basis}`"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="`观点详情：${expandedNode.text}`"
+          tabindex="-1"
+        >
+          <header class="focus-head">
+            <span class="focus-kind">{{ nodeLabels[expandedNode.basis] }} · {{ kindLabels[expandedNode.kind] }}</span>
+            <button type="button" class="focus-close" aria-label="收起详情" @click="closeFocus()">×</button>
+          </header>
+          <h2>{{ expandedNode.text }}</h2>
+          <p v-if="expandedNode.needs_review" class="focus-review">当前条件下需要复查</p>
+
+          <section v-if="focusRelations.length" class="focus-section" aria-labelledby="focus-relations">
+            <h3 id="focus-relations">关系 <span>{{ focusRelations.length }}</span></h3>
+            <ul class="focus-relation-list">
+              <li v-for="relation in focusRelations" :key="relation.id">
+                <span class="focus-direction" aria-hidden="true">{{ relation.direction === 'out' ? '→' : '←' }}</span>
+                <span class="focus-relation-kind" :class="`kind-${relation.kind}`">{{ relation.direction === 'out' ? relationLabels[relation.kind] : `被${relationLabels[relation.kind]}` }}</span>
+                <span class="focus-relation-text">{{ relation.text }}</span>
+              </li>
+            </ul>
+          </section>
+
+          <section v-if="focusSources.length" class="focus-section" aria-labelledby="focus-sources">
+            <h3 id="focus-sources">引用材料 <span>{{ focusSources.length }}</span></h3>
+            <article v-for="source in focusSources" :key="source.id" class="focus-source">
+              <div class="source-meta">
+                <span>{{ source.text_scope === 'excerpt' ? '原文摘录' : '来源全文' }}</span>
+                <span>{{ source.provider === 'fixture' ? '离线样例' : '知乎' }}</span>
+              </div>
+              <h4>{{ source.title }}</h4>
+              <p class="source-author">{{ source.author || '作者未提供' }}</p>
+              <blockquote>{{ source.text }}</blockquote>
+              <a v-if="source.url" :href="source.url" target="_blank" rel="noreferrer">查看原文 <span aria-hidden="true">↗</span></a>
+              <span v-else class="no-link">样例未提供原文链接</span>
+            </article>
+          </section>
+
+          <p v-if="!focusSources.length && !focusRelations.length" class="focus-empty">这个节点还没有引用材料，也没有已记录的关系。</p>
+          <footer class="focus-foot">拖动地图卡片可重新排布，关系边会跟随；按 Esc 收起。</footer>
+        </article>
+      </div>
+    </Teleport>
   </main>
 </template>
 
@@ -989,5 +1587,232 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
   .node-text { font-size: 12px; }
   .node-kind { font-size: 9px; }
   .question-form input { font-size: 20px; }
+}
+
+/* A02 fixed-layer graph controls. */
+.map-heading { gap: 10px; }
+.map-tools { display: flex; align-items: center; gap: 3px; }
+.map-tools button { width: 28px; height: 28px; flex: none; display: grid; place-items: center; padding: 0; border: 1px solid #3b4947; border-radius: 3px; background: #1d2524; color: #d9e3df; cursor: pointer; }
+.map-tools button:hover:not(:disabled) { border-color: #71827b; background: #26302e; color: #d1ff45; }
+.map-tools button:disabled { opacity: .42; cursor: default; }
+.map-tools svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.zoom-level { min-width: 34px; color: #aab2aa; text-align: center; font: 10px 'DM Mono', monospace; }
+.map-tools .branch-toggle { margin-left: 3px; color: #6ed4bc; }
+.map-tools .branch-toggle:disabled { color: #929b94; }
+.map-canvas { overflow: auto; overscroll-behavior: contain; scrollbar-color: #47504a #121716; scrollbar-width: thin; }
+.map-stage { position: relative; width: 100%; min-width: 640px; transform-origin: top left; }
+.map-node.node-user_input { transform: translate(-50%, -50%); padding-right: 13px; padding-left: 13px; text-align: left; }
+.map-node.node-user_input::before { right: auto; left: 0; transform: translate(-50%, -50%); }
+.map-node.node-user_input:hover { transform: translate(-50%, -50%); }
+
+@media (max-width: 700px) {
+  .map-heading { flex-wrap: wrap; }
+  .map-tools { gap: 2px; }
+  .map-tools button { width: 26px; height: 26px; }
+  .map-count { margin-left: auto; }
+  .map-node.node-user_input { width: min(210px, 29%); }
+}
+/* A02 interaction layer: draggable cards, readable relations, focus detail. */
+.node-shell {
+  position: absolute;
+  z-index: 2;
+  width: min(235px, 30%);
+}
+
+.node-shell.selected { z-index: 4; }
+
+.node-shell .map-node,
+.node-shell .map-node:hover,
+.node-shell .map-node.node-user_input,
+.node-shell .map-node.node-user_input:hover {
+  position: static;
+  width: 100%;
+  transform: none;
+}
+
+.node-shell .map-node { transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease; }
+.node-shell .map-node:hover { background: #232c26; box-shadow: 2px 2px 0 #3b4947; }
+.node-shell .map-node.selected { border-color: #d1ff45; }
+
+.node-grip { cursor: grab; touch-action: none; }
+.node-grip:active, .is-dragging .node-grip { cursor: grabbing; }
+.is-dragging .map-node { border-color: #d1ff45; box-shadow: 0 12px 28px #0009; }
+
+.node-expand {
+  position: absolute;
+  right: -9px;
+  bottom: -11px;
+  z-index: 5;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid #3b4947;
+  border-radius: 12px;
+  background: #131917;
+  color: #aab2aa;
+  font: 10px/22px 'DM Mono', monospace;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 140ms ease, transform 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.node-shell:hover .node-expand,
+.node-shell.expanded .node-expand,
+.node-expand:focus-visible { opacity: 1; transform: none; }
+.node-expand:hover { border-color: #d1ff45; color: #d1ff45; }
+
+.node-fold {
+  position: absolute;
+  left: -9px;
+  top: -11px;
+  z-index: 5;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border: 1px solid #d1ff45;
+  border-radius: 12px;
+  background: #1d2524;
+  color: #d1ff45;
+  font: 10px/22px 'DM Mono', monospace;
+  cursor: pointer;
+}
+
+.node-shell .node-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.fold-summary { margin-left: 6px; color: #d1ff45; font: 10px 'DM Mono', monospace; }
+
+.relation-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 0 17px 9px;
+  color: #8c968f;
+  font: 10px 'DM Mono', monospace;
+}
+
+.relation-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.relation-legend i { width: 18px; border-top: 1.5px solid currentColor; }
+.relation-legend .line-addresses { color: #9fb4c7; }
+.relation-legend .line-supports { color: #6ed4bc; }
+.relation-legend .line-rebuts { color: #ff977c; }
+.relation-legend .line-qualifies { color: #e3c46a; }
+.relation-legend .line-depends_on { color: #adadff; }
+.relation-legend .line-addresses i { border-top-style: dashed; }
+.relation-legend .line-qualifies i { border-top-style: dashed; }
+.relation-legend .line-depends_on i { border-top-style: dotted; }
+
+.relation-line {
+  fill: none;
+  stroke: #57645c;
+  stroke-width: 1.4;
+  opacity: .55;
+  transition: opacity 140ms ease, stroke-width 140ms ease;
+}
+
+.relation-line.active {
+  opacity: 1;
+  stroke-width: 2.4;
+  filter: drop-shadow(0 0 4px rgba(209, 255, 69, .32));
+}
+
+.relation-line.relation-addresses { stroke: #9fb4c7; stroke-dasharray: 7 4; }
+.relation-line.relation-supports { stroke: #6ed4bc; stroke-dasharray: none; }
+.relation-line.relation-rebuts { stroke: #ff977c; stroke-dasharray: 14 3 2 3; }
+.relation-line.relation-qualifies { stroke: #e3c46a; stroke-dasharray: 5 5; }
+.relation-line.relation-depends_on { stroke: #adadff; stroke-dasharray: 1 4; stroke-linecap: round; }
+
+.map-canvas { max-height: min(620px, 68vh); }
+
+.node-focus-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(8, 12, 11, .66);
+  backdrop-filter: blur(3px);
+}
+
+.node-focus-card {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+  padding: 20px 22px 22px;
+  border: 1px solid #4b5b52;
+  background: #161d1a;
+  color: #e9e8de;
+  box-shadow: 0 24px 70px #000a;
+  transform-origin: top left;
+  overscroll-behavior: contain;
+}
+
+.node-focus-card:focus { outline: none; }
+.focus-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.focus-kind { color: #929b94; font: 10px 'DM Mono', monospace; letter-spacing: .04em; }
+
+.focus-close {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #3b4947;
+  border-radius: 3px;
+  background: #1d2524;
+  color: #d9e3df;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.focus-close:hover { border-color: #d1ff45; color: #d1ff45; }
+
+.node-focus-card h2 { margin: 9px 0 0; font-size: 20px; line-height: 1.45; font-weight: 600; }
+.focus-review { margin: 10px 0 0; color: #ffb478; font-size: 12px; }
+.focus-section { margin-top: 16px; border-top: 1px solid #2b3531; padding-top: 12px; }
+.focus-section h3 { margin: 0 0 8px; color: #929b94; font: 10px 'DM Mono', monospace; font-weight: 400; letter-spacing: .04em; }
+.focus-section h3 span { color: #d1ff45; }
+
+.focus-relation-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.focus-relation-list li { display: grid; grid-template-columns: 14px auto 1fr; align-items: start; gap: 6px; font-size: 12px; line-height: 1.5; }
+.focus-direction { color: #929b94; }
+.focus-relation-kind { font: 10px 'DM Mono', monospace; white-space: nowrap; padding-top: 1px; }
+.focus-relation-kind.kind-addresses { color: #9fb4c7; }
+.focus-relation-kind.kind-supports { color: #6ed4bc; }
+.focus-relation-kind.kind-rebuts { color: #ff977c; }
+.focus-relation-kind.kind-qualifies { color: #e3c46a; }
+.focus-relation-kind.kind-depends_on { color: #adadff; }
+.focus-relation-text { color: #c8cdc5; }
+
+.focus-source { border-top: 1px solid #26302c; padding: 10px 0 2px; }
+.focus-source:first-of-type { border-top: 0; padding-top: 0; }
+.focus-source h4 { margin: 3px 0 0; font-size: 14px; font-weight: 600; }
+.focus-source blockquote { margin: 8px 0; padding-left: 10px; border-left: 2px solid #6ed4bc; color: #c8cdc5; font-size: 13px; line-height: 1.6; }
+.focus-source a { color: #d1ff45; font-size: 12px; }
+.focus-source a:hover { color: #ff977c; }
+.focus-empty { margin: 14px 0 0; color: #929b94; font-size: 12px; }
+.focus-foot { margin: 18px 0 0; border-top: 1px solid #2b3531; padding-top: 10px; color: #7f8a83; font: 10px 'DM Mono', monospace; }
+
+@media (max-width: 700px) {
+  .map-stage { min-width: 0; }
+  .map-canvas { max-height: none; }
+  .node-shell { width: min(300px, 78%); }
+  .node-expand { opacity: 1; transform: none; }
+  .relation-legend { gap: 9px; padding: 0 12px 8px; font-size: 9px; }
+  .node-focus-layer { padding: 12px; }
+  .node-focus-card { padding: 16px 16px 18px; max-height: calc(100vh - 24px); }
+  .node-focus-card h2 { font-size: 17px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node-expand { transition: none; }
+  .relation-line { transition: none; }
+  .node-focus-layer { backdrop-filter: none; }
 }
 </style>
