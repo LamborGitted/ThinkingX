@@ -5,13 +5,16 @@ import { Draggable } from 'gsap/Draggable'
 import { InertiaPlugin } from 'gsap/InertiaPlugin'
 import type { components } from './api.generated'
 import SourceCard from './components/SourceCard.vue'
-import { ConditionConflictError, submitConditions as submitConditionChange } from './condition-service'
+import { ConditionConflictError, ConditionRequestError, submitConditions as submitConditionChange } from './condition-service'
+import { ask as askDialogue, DialogueConflictError, DialogueUnavailableError } from './dialogue-service'
 
 gsap.registerPlugin(Draggable, InertiaPlugin)
 
 type Exploration = components['schemas']['Exploration']
 type Node = Exploration['nodes'][number]
 type Edge = Exploration['edges'][number]
+type DialogueReply = components['schemas']['DialogueReply']
+type DialogueTurn = components['schemas']['DialogueTurn']
 
 interface Point {
   x: number
@@ -48,6 +51,12 @@ const submittingConditions = ref(false)
 const conditionSheetEl = ref<HTMLElement>()
 const conversationDraft = ref('')
 const localQuestions = ref<string[]>([])
+const dialogueDraft = ref('')
+const dialogueSending = ref(false)
+const dialogueError = ref('')
+const localDialogues = ref<DialogueTurn[]>([])
+const highlightedSourceId = ref('')
+const detailScrollEl = ref<HTMLElement>()
 const zoom = ref(1)
 const collapsedIds = ref<Set<string>>(new Set())
 const dragOffsets = reactive(new Map<string, Point>())
@@ -69,6 +78,17 @@ const selected = computed(() => snapshot.value?.nodes.find(node => node.id === s
 const expandedNode = computed(() => snapshot.value?.nodes.find(node => node.id === expandedId.value))
 const nodeById = computed(() => new Map((snapshot.value?.nodes ?? []).map(node => [node.id, node])))
 const sources = computed(() => snapshot.value?.sources.filter(source => selected.value?.source_ids.includes(source.id)) ?? [])
+
+// Dialogue turns are scoped to the selected node; the server stores the
+// request next to its reply, so a reload restores the same context.
+const nodeDialogues = computed(() => {
+  const all = fixture ? localDialogues.value : (snapshot.value?.dialogues ?? [])
+  return all.filter(turn => (turn.request.node_id ?? '') === selectedId.value)
+})
+
+function sourceTitle(sourceId: string): string {
+  return snapshot.value?.sources.find(source => source.id === sourceId)?.title ?? sourceId
+}
 const focusSources = computed(() => snapshot.value?.sources.filter(source => expandedNode.value?.source_ids.includes(source.id)) ?? [])
 const conditionKeys = computed(() => Object.keys(snapshot.value?.conditions ?? {}))
 const conditionDirty = computed(() =>
@@ -118,6 +138,7 @@ const focusProvenance = computed(() => (expandedNode.value ? provenanceFor(expan
 
 const copyNotice = ref('')
 let copyTimer: number | undefined
+let highlightTimer: number | undefined
 let conditionNoticeTimer: number | undefined
 let conditionReturnFocus: HTMLElement | null = null
 
@@ -151,6 +172,11 @@ const statusLabels: Record<NonNullable<Exploration['task']>['status'], string> =
   completed: '已完成',
   cancelled: '已停止',
   failed: '研究失败',
+}
+const intentLabels: Record<DialogueReply['intent'], string> = {
+  explain: '解释',
+  compare: '比较',
+  research: '需补查',
 }
 const relationKinds: Edge['kind'][] = ['addresses', 'supports', 'rebuts', 'qualifies', 'depends_on']
 const relationLabels: Record<Edge['kind'], string> = {
@@ -573,6 +599,10 @@ function resetViewState() {
   collapsedIds.value = new Set()
   dragOffsets.clear()
   document.body.style.overflow = ''
+  dialogueDraft.value = ''
+  dialogueError.value = ''
+  localDialogues.value = []
+  highlightedSourceId.value = ''
   for (const shell of shellEls.values()) gsap.set(shell, { x: 0, y: 0 })
 }
 
@@ -652,7 +682,7 @@ async function openQuestion() {
   questionNotice.value = '正在检索知乎材料并生成地图…'
   try {
     const body: components['schemas']['CreateExploration'] = {
-      question, conditions: { '研究目标': '了解主要观点', '适用范围': '不限' },
+      question, conditions: { '学习目标': '独立解题', '使用方式': '先尝试，再看提示' },
     }
     const data = await requestSnapshot('/api/v1/explorations', body)
     const url = new URL(location.href)
@@ -701,6 +731,74 @@ async function researchAction() {
   }
 }
 
+async function refreshSnapshot() {
+  const current = snapshot.value
+  if (!current) return
+  snapshot.value = await requestSnapshot(`/api/v1/explorations/${encodeURIComponent(current.id)}`)
+}
+
+async function askSelectedNode() {
+  const node = selected.value
+  const current = snapshot.value
+  const message = dialogueDraft.value.trim()
+  if (!node || !current || !message || dialogueSending.value) return
+
+  dialogueSending.value = true
+  dialogueError.value = ''
+  try {
+    const reply = await askDialogue(current, { nodeId: node.id, message }, { fixture })
+    dialogueDraft.value = ''
+    if (fixture) {
+      localDialogues.value = [...localDialogues.value, {
+        id: `fixture-${Date.now()}`,
+        created_at: new Date().toISOString(),
+        request: {
+          node_id: node.id,
+          message,
+          condition_version: current.condition_version,
+          graph_version: current.graph_version,
+        },
+        response: reply,
+      }]
+    } else {
+      // The server saves the turn before it answers, so re-reading keeps the
+      // page and the stored history identical after a refresh.
+      await refreshSnapshot()
+    }
+    if (reply.research_goal) showConditionNotice(`建议补查：${reply.research_goal}`)
+    revealLatestTurn()
+  } catch (cause) {
+    if (cause instanceof DialogueConflictError) {
+      dialogueError.value = '上下文已更新，已重新载入探索。请确认后再次提问。'
+      await refreshSnapshot().catch(() => undefined)
+    } else if (cause instanceof DialogueUnavailableError) {
+      dialogueError.value = `${cause.message}。这条提问没有保存。`
+    } else {
+      dialogueError.value = cause instanceof Error ? cause.message : '提问失败，请重试。'
+    }
+  } finally {
+    dialogueSending.value = false
+  }
+}
+
+function revealLatestTurn() {
+  void nextTick(() => {
+    const el = detailScrollEl.value
+    if (!el) return
+    el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  })
+}
+
+function highlightSource(sourceId: string) {
+  highlightedSourceId.value = sourceId
+  window.clearTimeout(highlightTimer)
+  highlightTimer = window.setTimeout(() => { highlightedSourceId.value = '' }, 2600)
+  void nextTick(() => {
+    document.getElementById(`source-${sourceId}`)
+      ?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  })
+}
+
 function changeZoom(amount: number) {
   zoom.value = Math.max(0.7, Math.min(1.6, Math.round((zoom.value + amount) * 100) / 100))
 }
@@ -716,10 +814,15 @@ function showConditionNotice(text: string) {
   conditionNoticeTimer = window.setTimeout(() => { conditionNotice.value = '' }, 4200)
 }
 
+function syncConditionDraft() {
+  if (!snapshot.value) return
+  for (const key of conditionKeys.value) conditionDraft[key] = snapshot.value.conditions[key] ?? ''
+}
+
 async function openConditions(focusKey?: string, event?: MouseEvent) {
   if (!snapshot.value) return
   if (expandedId.value) await closeFocus(true)
-  for (const key of conditionKeys.value) conditionDraft[key] = snapshot.value.conditions[key] ?? ''
+  syncConditionDraft()
   conditionError.value = ''
   const trigger = event?.currentTarget
   conditionReturnFocus = trigger instanceof HTMLElement
@@ -762,9 +865,17 @@ async function submitConditionsDraft() {
     closeConditions()
     showConditionNotice(`条件 v${adopted.condition_version} 已采用，之后的补查按新条件进行。`)
   } catch (cause) {
-    conditionError.value = cause instanceof ConditionConflictError
-      ? '条件已在别处更新，请重新载入探索后再修改。'
-      : '提交条件失败，请稍后重试。'
+    if (cause instanceof ConditionConflictError) {
+      await refreshSnapshot().catch(() => undefined)
+      syncConditionDraft()
+      conditionError.value = cause.detail
+        ? `${cause.detail}。已载入最新版本，请确认后再次提交。`
+        : '条件已在别处更新，已载入最新版本，请确认后再次提交。'
+    } else if (cause instanceof ConditionRequestError) {
+      conditionError.value = cause.detail || `提交条件失败（HTTP ${cause.status}），请稍后重试。`
+    } else {
+      conditionError.value = '提交条件失败，请稍后重试。'
+    }
   } finally {
     submittingConditions.value = false
   }
@@ -790,6 +901,12 @@ function onKeydown(event: KeyboardEvent) {
     void closeFocus()
   }
 }
+
+watch(selectedId, () => {
+  dialogueDraft.value = ''
+  dialogueError.value = ''
+  highlightedSourceId.value = ''
+})
 
 watch([zoom, visibleGraphNodes], () => {
   void nextTick(rebuildDraggables)
@@ -824,6 +941,7 @@ onBeforeUnmount(() => {
   document.body.style.overflow = ''
   window.clearTimeout(copyTimer)
   window.clearTimeout(conditionNoticeTimer)
+  window.clearTimeout(highlightTimer)
 })
 </script>
 
@@ -1026,6 +1144,7 @@ onBeforeUnmount(() => {
         </section>
 
         <aside v-if="selected" class="detail-panel" aria-live="polite">
+          <div ref="detailScrollEl" class="detail-scroll">
           <header class="panel-heading detail-heading">
             <div>
               <h2>观点依据</h2>
@@ -1053,9 +1172,11 @@ onBeforeUnmount(() => {
 
             <SourceCard
               v-for="(source, index) in sources"
+              :id="`source-${source.id}`"
               :key="source.id"
               :source="source"
               :index="index"
+              :class="{ 'is-highlighted': highlightedSourceId === source.id }"
               @copy="copySourceLink"
             />
 
@@ -1065,6 +1186,59 @@ onBeforeUnmount(() => {
           <div class="evidence-key">
             <span class="key-facets"><i></i><i></i><i></i></span>
             <p><strong>来源概括</strong>来自材料；<strong>AI 推断</strong>仍需依据核验。</p>
+          </div>
+
+          <section class="dialogue-section" aria-labelledby="dialogue-title">
+            <div class="dialogue-heading">
+              <h3 id="dialogue-title">就这条继续问</h3>
+              <span v-if="nodeDialogues.length">{{ nodeDialogues.length }} 轮</span>
+            </div>
+
+            <div v-if="nodeDialogues.length" class="dialogue-history" aria-live="polite">
+              <article v-for="turn in nodeDialogues" :key="turn.id" class="dialogue-turn">
+                <p class="dialogue-question">{{ turn.request.message }}</p>
+                <p class="dialogue-reply">{{ turn.response.reply }}</p>
+                <p class="dialogue-meta">
+                  <span class="dialogue-intent" :class="`intent-${turn.response.intent}`">{{ intentLabels[turn.response.intent] }}</span>
+                  <span v-if="turn.response.citations.length">{{ turn.response.citations.length }} 条引用</span>
+                  <span v-if="turn.request.condition_version !== snapshot.condition_version">按条件 v{{ turn.request.condition_version }} 回答</span>
+                </p>
+                <div v-if="turn.response.citations.length" class="dialogue-citations">
+                  <button
+                    v-for="citation in turn.response.citations"
+                    :key="citation.source_id"
+                    type="button"
+                    class="dialogue-citation"
+                    :aria-label="`查看引用来源：${sourceTitle(citation.source_id)}`"
+                    @click="highlightSource(citation.source_id)"
+                  >
+                    <span class="citation-source">{{ sourceTitle(citation.source_id) }}</span>
+                    <span class="citation-quote">「{{ citation.quote }}」</span>
+                  </button>
+                </div>
+                <p v-if="turn.response.research_goal" class="dialogue-goal">
+                  建议补查：{{ turn.response.research_goal }}
+                  <button type="button" class="dialogue-goal-button" disabled title="补查任务由研究任务面板发起">待补查接口</button>
+                </p>
+              </article>
+            </div>
+          </section>
+          </div>
+
+          <div class="dialogue-footer">
+            <form class="dialogue-form" @submit.prevent="askSelectedNode">
+              <input
+                v-model="dialogueDraft"
+                :aria-label="`就「${selected?.text ?? ''}」继续提问`"
+                placeholder="例如：这条材料能说明什么？"
+                maxlength="4000"
+                :disabled="dialogueSending"
+              >
+              <button type="submit" :disabled="dialogueSending || !dialogueDraft.trim()">{{ dialogueSending ? '回答中…' : '提问' }}</button>
+            </form>
+            <p v-if="dialogueSending" class="dialogue-status" role="status">Prism 正在读当前条件和材料…</p>
+            <p v-if="dialogueError" class="dialogue-error" role="alert">{{ dialogueError }}</p>
+            <p class="dialogue-hint">{{ fixture ? '离线模拟回答，只复用样例材料；真实回答需要 B04 对话引擎。' : '回答随探索保存；条件变化后旧问答保留原版本。' }}</p>
           </div>
         </aside>
 
@@ -2243,5 +2417,219 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 
 @media (prefers-reduced-motion: reduce) {
   .condition-layer, .condition-sheet { animation: none; }
+}
+
+/* A05 · node-scoped dialogue. The reply sits under the evidence it cites. */
+.dialogue-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #2b3731;
+}
+
+.dialogue-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dialogue-heading h3 {
+  margin: 0;
+  color: #e9e8de;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dialogue-heading span {
+  color: #7c877f;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dialogue-history {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dialogue-turn {
+  padding-left: 10px;
+  border-left: 2px solid #33423b;
+}
+
+.dialogue-question {
+  margin: 0 0 4px;
+  color: #9fb0a6;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dialogue-question::before {
+  content: '你 · ';
+  color: #6f7d76;
+}
+
+.dialogue-reply {
+  margin: 0;
+  color: #e9e8de;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.dialogue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0 0;
+  color: #7c877f;
+  font-size: 11px;
+}
+
+.dialogue-intent {
+  padding: 1px 6px;
+  border: 1px solid #3a4740;
+  border-radius: 999px;
+  color: #9fb0a6;
+}
+
+.dialogue-intent.intent-explain { border-color: #35604f; color: #6ed4bc; }
+.dialogue-intent.intent-compare { border-color: #41406b; color: #adadff; }
+.dialogue-intent.intent-research { border-color: #6b4136; color: #ff977c; }
+
+.dialogue-citations {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.dialogue-citation {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px;
+  border: 1px solid #2f3b35;
+  border-radius: 5px;
+  background: #151a18;
+  color: #9fb0a6;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dialogue-citation:hover { border-color: #4b6b5c; background: #18201d; }
+.dialogue-citation:focus-visible { outline: 2px solid #d1ff45; outline-offset: 1px; }
+
+.citation-source { color: #6ed4bc; }
+
+.citation-quote { color: #c3cec7; }
+
+.dialogue-goal {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 7px 0 0;
+  color: #e3c46a;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.dialogue-goal-button {
+  padding: 2px 8px;
+  border: 1px solid #4a4a33;
+  border-radius: 4px;
+  background: transparent;
+  color: #8c8a6a;
+  font: inherit;
+  font-size: 11px;
+  cursor: not-allowed;
+}
+
+.dialogue-form {
+  display: flex;
+  gap: 6px;
+}
+
+.dialogue-form input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid #3a4a43;
+  border-radius: 5px;
+  background: #121716;
+  color: #e9e8de;
+  font: inherit;
+  font-size: 12px;
+}
+
+.dialogue-form input::placeholder { color: #6f7d76; }
+.dialogue-form input:focus-visible { outline: 2px solid #6ed4bc; outline-offset: 1px; }
+
+.dialogue-form button {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid #d1ff45;
+  border-radius: 5px;
+  background: #d1ff45;
+  color: #101313;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dialogue-form button:hover:not(:disabled) { background: #bde63a; }
+.dialogue-form button:disabled { border-color: #37443e; background: transparent; color: #7c877f; cursor: not-allowed; }
+
+.dialogue-status { margin: 0; color: #9fb0a6; font-size: 11.5px; }
+.dialogue-error { margin: 0; color: #ff977c; font-size: 11.5px; line-height: 1.5; }
+.dialogue-hint { margin: 0; color: #6f7d76; font-size: 11px; line-height: 1.5; }
+
+.source-card.is-highlighted {
+  outline: 2px solid #6ed4bc;
+  outline-offset: 1px;
+}
+
+@media (max-height: 800px) {
+  .detail-panel { padding-bottom: 14px; }
+}
+
+@media (max-width: 700px) {
+  .dialogue-section { margin-top: 12px; }
+  .dialogue-footer { margin-top: 10px; padding-top: 10px; border-top: 1px solid #2a3531; }
+}
+
+/* On desktop the aside keeps a fixed footer for the composer; only the body
+   scrolls, so the input stays reachable while reading a long answer. */
+@media (min-width: 701px) {
+  .detail-panel {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .detail-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #3d4a45 transparent;
+  }
+  .detail-scroll::-webkit-scrollbar { width: 8px; }
+  .detail-scroll::-webkit-scrollbar-track { background: transparent; }
+  .detail-scroll::-webkit-scrollbar-thumb { background: #3d4a45; border-radius: 4px; }
+  .source-section { flex: none; overflow: visible; padding-right: 0; }
+  .dialogue-footer {
+    flex: none;
+    padding: 10px 0 2px;
+    border-top: 1px solid #2a3531;
+    background: var(--surface);
+  }
 }
 </style>
