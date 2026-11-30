@@ -10,7 +10,8 @@
     "contracts": "openapi-typescript ../../contracts/openapi.json -o src/api.generated.ts",
     "test": "playwright test",
     "test:unit": "vitest run",
-    "test:acceptance": "playwright test -c playwright.acceptance.config.ts"
+    "test:acceptance": "playwright test -c playwright.acceptance.config.ts",
+    "test:api": "playwright test -c playwright.api.config.ts"
   },
   "dependencies": {
     "gsap": "^3.15.0",

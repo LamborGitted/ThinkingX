@@ -112,6 +112,7 @@ npm --prefix apps/web run build                 # vue-tsc + vite build
 npm --prefix apps/web test                      # 15 条交互用例（Playwright）
 npm --prefix apps/web run test:unit             # 14 条布局/折叠/差分单测（Vitest）
 npm --prefix apps/web run test:acceptance       # 六步验收：起 fixture 服务、断言、截图
+npm --prefix apps/web run test:api              # 真实后端冒烟（需先起 uvicorn + dev）
 ```
 
 前端交互另有浏览器实测（拖动、折叠、键盘、390px 布局），截图见 [docs/assets/a02/](docs/assets/a02/)；来源详情（作者缺失、非法链接、复制回读、移动端换行）见 [docs/assets/a03/](docs/assets/a03/)，细节记在 [A03 来源详情](docs/A03-来源详情.md)；条件编辑（预设选择、提交、空值校验、双标签页冲突、移动端）见 [docs/assets/a04/](docs/assets/a04/)，细节记在 [A04 目标与条件](docs/A04-目标与条件.md)；按节点追问（意图、引用高亮、409/503、窄屏固定输入框）见 [docs/assets/a05/](docs/assets/a05/)，细节记在 [A05 就一条观点继续问](docs/A05-对话.md)；增量标记与位置冻结记在 [A07 地图增量展示](docs/A07-增量展示.md)；任务面板的运行/停止确认/失败/完成见 [docs/assets/a06/](docs/assets/a06/)，细节记在 [A06 任务面板](docs/A06-任务面板.md)；载入骨架、404、断线重连与刷新失败保留地图见 [docs/assets/a09/](docs/assets/a09/)，细节记在 [A09 进入与恢复](docs/A09-进入与恢复.md)；下一步卡片见 [docs/assets/a08/](docs/assets/a08/)，细节记在 [A08 三类卡片](docs/A08-三类卡片.md)。六步验收脚本与逐张截图见 [docs/assets/a10/](docs/assets/a10/)，用法与抓到的三个布局问题记在 [A10 交互验收](docs/A10-交互验收.md)。
@@ -119,7 +120,7 @@ npm --prefix apps/web run test:acceptance       # 六步验收：起 fixture 服
 ## 已知限制
 
 - 对话可提出补查目标。启动补查仍需调用任务接口。完整的多轮研究、进度事件和通用补丁合并仍在任务清单中。
-- 关系边可点选、可 Tab 聚焦后按 Enter/空格，两端卡片同时描边；暂无 fit/pan。
+- 关系边可点选、可 Tab 聚焦后按 Enter/空格，两端卡片同时描边；暂无 fit/pan；关系线与展开卡支持键盘，弹层内 Tab 被约束在层内。
 - 地图与面板仍集中在单个 `App.vue`（约 3260 行），布局函数尚未抽成可单测的纯模块，历史主题样式待清理。
 - 研究任务没有真实阶段与百分比（等契约 R3 的 `Task.stage/progress`），面板只显示状态、前端计时和服务端 `detail` 原文。
 
