@@ -14,8 +14,8 @@ import {
   type EdgeViewInput,
   type GraphEdge,
   type GraphNode,
-} from '../../src/map/layout'
-import { diffGraph } from '../../src/map/diff'
+} from '../src/map/layout'
+import { diffGraph } from '../src/map/diff'
 
 const node = (id: string, basis: GraphNode['basis']): GraphNode => ({
   id,
