@@ -30,6 +30,8 @@ interface EdgeView {
   targetBasis: Node['basis']
   originOffset: Point
   targetOffset: Point
+  fan: number
+  targetFan: number
 }
 
 const snapshot = ref<Exploration>()
@@ -215,7 +217,7 @@ const layerX = computed<Record<Node['basis'], number>>(() => mobileLayout.value
   ? { user_input: 50, source: 50, inference: 50 }
   : { user_input: 18, source: 50, inference: 82 })
 
-const NODE_GAP = 128
+const NODE_GAP = 112
 const NODE_CENTER = 38
 const STAGE_MIN_DESKTOP = 390
 const STAGE_MIN_MOBILE = 420
@@ -242,14 +244,15 @@ function relayout() {
   }
 
   if (mobileLayout.value) {
-    const ordered = layerOrder.flatMap(layer => nodes.filter(node => node.basis === layer))
-    const placed = ordered.filter(node => layoutY.has(node.id))
-    const top = placed.length ? 0 : layerStackTop(ordered.length)
-    let last = placed.length ? Math.max(...placed.map(node => layoutY.get(node.id)!)) : top + NODE_CENTER - NODE_GAP
-    for (const node of ordered) {
-      if (layoutY.has(node.id)) continue
-      last += NODE_GAP
-      layoutY.set(node.id, last)
+    // Single column: re-flow on every change so the column always reads
+    // question → sources → inferences. Desktop keeps frozen slots.
+    layoutY.clear()
+    let index = 0
+    for (const layer of layerOrder) {
+      for (const node of nodes.filter(item => item.basis === layer)) {
+        layoutY.set(node.id, 48 + NODE_CENTER + index * NODE_GAP)
+        index += 1
+      }
     }
     return
   }
@@ -286,7 +289,7 @@ const graphNodes = computed(() => (snapshot.value?.nodes ?? []).map(node => ({
 
 const graphEdges = computed<EdgeView[]>(() => {
   const nodes = new Map(graphNodes.value.map(item => [item.node.id, item]))
-  return (snapshot.value?.edges ?? []).flatMap(edge => {
+  const views: EdgeView[] = (snapshot.value?.edges ?? []).flatMap(edge => {
     const origin = nodes.get(edge.origin)
     const target = nodes.get(edge.target)
     if (!origin || !target) return []
@@ -298,8 +301,33 @@ const graphEdges = computed<EdgeView[]>(() => {
       targetBasis: target.node.basis,
       originOffset: dragOffsets.get(edge.origin) ?? { x: 0, y: 0 },
       targetOffset: dragOffsets.get(edge.target) ?? { x: 0, y: 0 },
+      fan: 0,
+      targetFan: 0,
     }]
   })
+
+  // Edges sharing a card would overlap into one thick trunk. Spread their
+  // exit and entry points along that card's edge, ordered by the other end so
+  // lines do not cross each other on the way out.
+  const spread = (list: EdgeView[], other: (view: EdgeView) => Point, apply: (view: EdgeView, value: number) => void) => {
+    if (list.length < 2) return
+    const step = Math.min(22, 56 / list.length)
+    const order = [...list].sort((a, b) => other(a).y - other(b).y || other(a).x - other(b).x)
+    order.forEach((view, index) => apply(view, (index - (order.length - 1) / 2) * step))
+  }
+
+  const byOrigin = new Map<string, EdgeView[]>()
+  const byTarget = new Map<string, EdgeView[]>()
+  for (const view of views) {
+    for (const [map, key] of [[byOrigin, view.edge.origin], [byTarget, view.edge.target]] as const) {
+      const list = map.get(key)
+      if (list) list.push(view)
+      else map.set(key, [view])
+    }
+  }
+  for (const list of byOrigin.values()) spread(list, view => view.target, (view, value) => { view.fan = value })
+  for (const list of byTarget.values()) spread(list, view => view.origin, (view, value) => { view.targetFan = value })
+  return views
 })
 
 const descendants = (nodeId: string, visited = new Set<string>()): string[] => {
@@ -400,7 +428,7 @@ function nodeHalfSize(nodeId: string) {
   }
 }
 
-function edgePath({ edge, origin, target, originOffset, targetOffset }: EdgeView) {
+function edgePath({ edge, origin, target, originOffset, targetOffset, fan, targetFan }: EdgeView) {
   const width = stageSize.value.w || 800
   const startX = (origin.x / 100) * width + originOffset.x
   const startY = origin.y + originOffset.y
@@ -414,19 +442,28 @@ function edgePath({ edge, origin, target, originOffset, targetOffset }: EdgeView
   const from = nodeHalfSize(edge.origin)
   const to = nodeHalfSize(edge.target)
 
-  if (Math.abs(deltaX) >= Math.abs(deltaY)) {
+  // Route through the vertical corridor between columns instead of sweeping
+  // across a neighbouring card: leave from the card's side, run down the gap,
+  // and enter the target's side. Collinear control points keep same-row edges
+  // straight.
+  const gapX = Math.abs(deltaX) - (from.w + to.w + 6)
+  if (gapX > 0) {
     const direction = Math.sign(deltaX)
     const fromX = startX + direction * (from.w + 3)
     const toX = endX - direction * (to.w + 3)
-    const clampedToX = direction > 0 ? Math.max(toX, fromX + 6) : Math.min(toX, fromX - 6)
-    return `M ${round(fromX)} ${round(startY)} L ${round(clampedToX)} ${round(endY)}`
+    const midX = (fromX + toX) / 2 + (fan + targetFan) / 2
+    const exitY = startY + fan
+    const entryY = endY + targetFan
+    return `M ${round(fromX)} ${round(exitY)} C ${round(midX)} ${round(exitY)}, ${round(midX)} ${round(entryY)}, ${round(toX)} ${round(entryY)}`
   }
 
   const direction = Math.sign(deltaY)
   const fromY = startY + direction * (from.h + 3)
   const toY = endY - direction * (to.h + 3)
   const controlY = (fromY + toY) / 2
-  return `M ${round(startX)} ${round(fromY)} C ${round(startX)} ${round(controlY)}, ${round(endX)} ${round(controlY)}, ${round(endX)} ${round(toY)}`
+  const exitX = startX + fan
+  const entryX = endX + targetFan
+  return `M ${round(exitX)} ${round(fromY)} C ${round(exitX)} ${round(controlY)}, ${round(entryX)} ${round(controlY)}, ${round(entryX)} ${round(toY)}`
 }
 
 function updateStageSize() {
@@ -610,7 +647,76 @@ function resetViewState() {
   localDialogues.value = []
   highlightedSourceId.value = ''
   clearDelta()
+  stopConfirmOpen.value = false
+  taskResult.value = null
+  taskStartedAt.value = null
   for (const shell of shellEls.values()) gsap.set(shell, { x: 0, y: 0 })
+}
+
+// A06: the task panel is honest about what the server tells us. There is no
+// stage/progress field yet (R3), so while a task runs the panel shows elapsed
+// time plus `task.detail` as the server's own progress line, never a fake step.
+const stopConfirmOpen = ref(false)
+const taskStartedAt = ref<number | null>(null)
+const taskResult = ref<{ nodes: number; edges: number; sources: number } | null>(null)
+const lastDelta = ref<{ nodes: number; edges: number; sources: number } | null>(null)
+const taskTicking = ref(0)
+let taskTicker: number | undefined
+
+const elapsedSeconds = computed(() => {
+  void taskTicking.value
+  return taskStartedAt.value ? Math.max(0, Math.floor((Date.now() - taskStartedAt.value) / 1000)) : 0
+})
+const elapsedLabel = computed(() => elapsedSeconds.value < 60
+  ? `${elapsedSeconds.value} 秒`
+  : `${Math.floor(elapsedSeconds.value / 60)} 分 ${elapsedSeconds.value % 60} 秒`)
+
+watch(() => snapshot.value?.task?.status, (status, previous) => {
+  if (status === 'queued' || status === 'running') {
+    stopConfirmOpen.value = false
+    if (taskStartedAt.value === null) taskStartedAt.value = Date.now()
+    if (taskTicker === undefined) {
+      taskTicker = window.setInterval(() => { taskTicking.value++ }, 1000)
+    }
+    return
+  }
+  window.clearInterval(taskTicker)
+  taskTicker = undefined
+  if ((previous === 'queued' || previous === 'running') && status === 'completed') {
+    taskResult.value = lastDelta.value
+  }
+  if (status === 'failed' || status === 'cancelled') taskResult.value = null
+}, { immediate: true })
+
+const taskFailure = computed(() => {
+  const task = snapshot.value?.task
+  if (!task || task.status !== 'failed') return null
+  const detail = task.detail ?? ''
+  if (/配额|限流|429|30002/i.test(detail)) {
+    return { title: '知乎检索暂时不可用', hint: '配额已用尽或触发限流。可以等几分钟再试，或把问题问得更具体。' }
+  }
+  if (/模型|502|JSON|解析|连接/.test(detail)) {
+    return { title: '模型没有给出可用结果', hint: '材料可能已检索到，但抽取观点时失败。稍后重试，或缩小问题范围。' }
+  }
+  if (/未配置|密钥|503/.test(detail)) {
+    return { title: '服务端还没配置检索或模型', hint: '配置 ZHIHU_ACCESS_SECRET 与模型地址后重启服务。' }
+  }
+  if (/条件已变化|409/.test(detail)) {
+    return { title: '条件已更新，这一轮被取消', hint: '按新条件重新发起补查即可。' }
+  }
+  return { title: '补查中途失败', hint: detail || '服务端没有给出原因。可以重试，也可以先继续读现有的地图。' }
+})
+
+const taskResultTotal = computed(() => {
+  const value = taskResult.value
+  return value ? value.nodes + value.edges + value.sources : 0
+})
+
+function retryResearch() {
+  const query = researchQuery.value.trim() || snapshot.value?.task?.query || ''
+  if (!query) return
+  researchQuery.value = query
+  researchAction()
 }
 
 // A07 fallback until `Task.result` ships: keep the previous snapshot's ids and
@@ -628,6 +734,11 @@ function clearDelta() {
 function noteDelta(previous: Exploration | undefined, next: Exploration) {
   if (!previous) return
   const delta = diffGraph(previous, next)
+  lastDelta.value = {
+    nodes: delta.addedNodeIds.length,
+    edges: delta.addedEdgeIds.length,
+    sources: delta.addedSourceIds.length,
+  }
   if (!delta.changed) return
 
   recentNodeIds.value = delta.addedNodeIds
@@ -650,15 +761,26 @@ function applySnapshot(next: Exploration) {
   snapshot.value = next
 }
 
-// Fixture-only demo of an incremental research pass: one new source, one new
-// evidence node, and the edge back to the research question.
+// Fixture-only demo of an incremental research pass. It walks the same statuses
+// the server would report (queued → running → completed) so the task panel can
+// be reviewed offline, then appends one source, one evidence node, and the edge
+// back to the research question.
 async function simulateResearch() {
   const current = snapshot.value
   if (!current || simBusy.value) return
   simBusy.value = true
+  const wait = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
+  const task = current.task
   try {
-    await new Promise(resolve => window.setTimeout(resolve, 420))
     const round = current.graph_version
+    if (task) {
+      applySnapshot({ ...current, task: { ...task, status: 'queued', detail: '已提交模拟补查，等待开始…' } })
+      await wait(600)
+      applySnapshot({ ...current, task: { ...task, status: 'running', detail: '正在检索材料（离线模拟）…' } })
+      await wait(900)
+      applySnapshot({ ...current, task: { ...task, status: 'running', detail: '正在抽取观点并写入地图（离线模拟）…' } })
+      await wait(900)
+    }
     const sourceId = `fixture:notes-demo-${round}`
     const nodeId = `demo-evidence-${round}`
     const question = current.nodes.find(node => node.kind === 'question') ?? current.nodes[0]
@@ -669,16 +791,16 @@ async function simulateResearch() {
       sources: [...current.sources, {
         id: sourceId,
         provider: 'fixture',
-        title: '补查材料：错题复盘与提示时机',
+        title: `补查材料 ${round}：错题复盘与提示时机`,
         author: null,
         url: null,
-        text: '模拟补查只用于演示增量高亮：这轮会新增一条材料、一个观点，以及它指向研究问题的关系。',
+        text: `第 ${round} 轮模拟补查：先复盘再提示，比直接看提示更容易保留解题步骤。这条材料只用于演示增量高亮与布局。`,
         text_scope: 'excerpt',
       }],
       nodes: [...current.nodes, {
         id: nodeId,
         kind: 'evidence',
-        text: '补查材料显示：先复盘再提示，比直接看提示更容易保留解题步骤。',
+        text: `第 ${round} 轮补查显示：复盘后再看提示，解题步骤保留得更完整。`,
         basis: 'source',
         source_ids: [sourceId],
         needs_review: false,
@@ -818,10 +940,22 @@ async function researchAction() {
   const data = snapshot.value
   if (!data) return
   if (taskActive.value && data.task) {
-    await submitAction(`tasks/${encodeURIComponent(data.task.id)}/stop`, {})
+    stopConfirmOpen.value = true
   } else if (researchQuery.value.trim()) {
+    stopConfirmOpen.value = false
     await submitAction('tasks', { query: researchQuery.value.trim(), base_condition_version: data.condition_version })
   }
+}
+
+function cancelStop() {
+  stopConfirmOpen.value = false
+}
+
+async function confirmStop() {
+  const data = snapshot.value
+  if (!data?.task) return
+  stopConfirmOpen.value = false
+  await submitAction(`tasks/${encodeURIComponent(data.task.id)}/stop`, {})
 }
 
 async function refreshSnapshot() {
@@ -1074,6 +1208,8 @@ onBeforeUnmount(() => {
   window.clearTimeout(copyTimer)
   window.clearTimeout(conditionNoticeTimer)
   window.clearTimeout(highlightTimer)
+  window.clearInterval(taskTicker)
+  taskTicker = undefined
 })
 </script>
 
@@ -1405,25 +1541,66 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <aside class="task-panel">
+        <aside class="task-panel" aria-label="研究任务">
           <div class="bottom-title">
             <strong>研究任务</strong>
             <span class="task-query">{{ snapshot.task?.query ?? '暂无进行中的研究' }}</span>
           </div>
+
+          <template v-if="snapshot.task">
+            <div class="task-state" role="status" aria-live="polite">
+              <span class="task-indicator" :class="`task-${snapshot.task.status}`"></span>
+              <span>{{ statusLabels[snapshot.task.status] }}</span>
+              <span v-if="taskActive" class="task-elapsed">已运行 {{ elapsedLabel }}</span>
+              <span class="task-version">条件 v{{ snapshot.task.condition_version }}</span>
+            </div>
+
+            <div v-if="taskActive" class="task-progress">
+              <div class="task-bar" aria-hidden="true"><i></i></div>
+              <p class="task-progress-text">{{ snapshot.task.detail ?? '已提交，等待服务端返回进展…' }}</p>
+              <p class="task-hint">{{ fixture ? '离线样例不会自动推进；下面的按钮会演示一轮完整流转。' : '阶段与百分比要等服务端事件，这里显示的是服务端返回的进展原文。' }}</p>
+            </div>
+
+            <div v-else-if="snapshot.task.status === 'completed'" class="task-result">
+              <p class="task-result-main">
+                <template v-if="taskResultTotal">本轮补查：<b>+{{ taskResult?.nodes }}</b> 观点 · <b>+{{ taskResult?.edges }}</b> 关系 · <b>+{{ taskResult?.sources }}</b> 材料</template>
+                <template v-else-if="snapshot.task.detail">{{ snapshot.task.detail }}</template>
+                <template v-else>这次补查没有新增内容</template>
+              </p>
+              <p v-if="taskResultTotal" class="task-hint">新增部分在图上标了「新」，20 秒后淡出。</p>
+              <p v-else-if="!snapshot.task.detail" class="task-hint">换个问法，或先调整条件再试。</p>
+              <p v-if="taskResultTotal && snapshot.task.detail" class="task-result-note">{{ snapshot.task.detail }}</p>
+            </div>
+
+            <div v-else-if="snapshot.task.status === 'cancelled'" class="task-result">
+              <p class="task-result-main">已停止，本轮没有写入新内容。</p>
+              <p class="task-hint">{{ snapshot.task.detail ?? '需要时可以直接重新发起补查。' }}</p>
+            </div>
+
+            <div v-else-if="snapshot.task.status === 'failed'" class="task-failure" role="alert">
+              <p class="task-failure-title">{{ taskFailure?.title }}</p>
+              <p class="task-hint">{{ taskFailure?.hint }}</p>
+              <button class="task-retry" type="button" @click="retryResearch">按同样的问题重试</button>
+            </div>
+          </template>
+          <p v-else class="task-hint">还没有发起补查。输入一个问题开始，或先从对话里问出「需补查」。</p>
+
+          <div v-if="stopConfirmOpen" class="task-confirm" role="group" aria-label="确认停止补查">
+            <p>停止后这一轮的结果不会写入地图。</p>
+            <div class="task-confirm-actions">
+              <button type="button" @click="confirmStop">停止</button>
+              <button type="button" @click="cancelStop">继续等待</button>
+            </div>
+          </div>
+
           <button v-if="fixture" class="sim-research" type="button" :disabled="simBusy || busy" @click="simulateResearch">
             {{ simBusy ? '模拟补查中…' : '离线模拟一次补查' }}
           </button>
-          <p v-if="fixture" class="sim-note">演示增量高亮，不调用真实检索。</p>
+          <p v-if="fixture" class="sim-note">演示状态流转与增量高亮，不调用真实检索。</p>
           <form v-if="!fixture" class="conversation-form" @submit.prevent="researchAction">
-            <input v-model="researchQuery" aria-label="补查问题" placeholder="输入要补查的问题" :disabled="busy || taskActive">
+            <input v-model="researchQuery" aria-label="补查问题" :placeholder="taskActive ? '补查进行中…' : '输入要补查的问题'" :disabled="busy || taskActive">
             <button type="submit" :disabled="busy || (!taskActive && !researchQuery.trim())">{{ taskActive ? '停止补查' : '开始补查' }}</button>
           </form>
-          <p v-if="snapshot.task?.detail" role="status">{{ snapshot.task.detail }}</p>
-          <div class="task-state">
-            <span class="task-indicator" :class="`task-${snapshot.task?.status ?? 'queued'}`"></span>
-            <span>{{ snapshot.task ? statusLabels[snapshot.task.status] : '等待研究目标' }}</span>
-            <span v-if="snapshot.task" class="task-version">条件 v{{ snapshot.task.condition_version }}</span>
-          </div>
         </aside>
       </section>
 
@@ -2851,4 +3028,27 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
   .node-shell.is-new .map-node,
   .relation-line.is-new { animation: none; }
 }
+/* A06 — task panel: honest progress, result, failure and stop confirmation */
+.task-panel { justify-content: flex-start; gap: 8px; }
+.task-panel .conversation-form { margin-top: auto; }
+.task-elapsed { color: #929b94; font-variant-numeric: tabular-nums; }
+.task-progress { display: flex; flex-direction: column; gap: 6px; }
+.task-bar { position: relative; height: 3px; margin-top: 4px; overflow: hidden; background-color: #232b27; background-image: linear-gradient(90deg, transparent 45%, #d1ff45 50%, transparent 55%); background-size: 300% 100%; animation: task-bar-run 1.6s linear infinite; }
+.task-bar i { display: none; }
+@keyframes task-bar-run { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+.task-progress-text { margin: 0; color: #e9e8de; font-size: 12px; line-height: 1.5; }
+.task-hint { margin: 0; color: #929b94; font-size: 11px; line-height: 1.5; }
+.task-result-main { margin: 0; color: #e9e8de; font-size: 12px; line-height: 1.6; }
+.task-result-main b { color: #d1ff45; font-weight: 600; }
+.task-result-note { margin: 0; color: #aab2aa; font-size: 11px; }
+.task-failure-title { margin: 0; color: #ff735e; font-size: 12px; font-weight: 600; }
+.task-retry { align-self: flex-start; margin-top: 2px; padding: 5px 10px; border: 1px solid #55635d; background: transparent; color: #cfd8d0; font: inherit; font-size: 12px; cursor: pointer; }
+.task-retry:hover { border-color: #d1ff45; color: #d1ff45; }
+.task-confirm { padding: 9px 11px; border: 1px solid #6b5a2a; background: #241f14; }
+.task-confirm p { margin: 0 0 8px; color: #e3c46a; font-size: 12px; line-height: 1.5; }
+.task-confirm-actions { display: flex; gap: 8px; }
+.task-confirm-actions button { padding: 5px 12px; border: 1px solid #55635d; background: transparent; color: #e9e8de; font: inherit; font-size: 12px; cursor: pointer; }
+.task-confirm-actions button:first-child { border-color: #ff735e; color: #ff735e; }
+.task-confirm-actions button:focus-visible, .task-retry:focus-visible { outline: 2px solid #d1ff45; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .task-bar { animation: none; background-position: 50% 0; } }
 </style>
