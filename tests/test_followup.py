@@ -58,6 +58,34 @@ def test_condition_comparison_skips_model_if_unchanged():
     model.assert_not_awaited()
 
 
+def test_condition_analysis_receives_cited_scope_found_only_in_source_text():
+    initial = snapshot()
+    scope = "此方法仅在高一学生连续训练四周、独立做完题再看提示时验证过。"
+    cited = initial.sources[0]
+    cited.text = "这段记录没有提供试验细节。" * 260 + cited.text + scope
+    initial.sources.append(new_source(1))
+    conditions = {**initial.conditions, "学习目标": "连续训练四周后的解题能力", "人群": "初中生"}
+
+    async def model(messages):
+        payload = json.loads(messages[1]["content"])
+        assert all(scope not in point["text"] for point in payload["points"])
+        assert payload["points"][0]["source_ids"] == [cited.id]
+        assert [source["id"] for source in payload["sources"]] == [cited.id]
+        assert scope in payload["sources"][0]["text"]
+        assert len(payload["sources"][0]["text"]) < len(cited.text)
+        return json.dumps({
+            "applicable_node_ids": [],
+            "review": [
+                {"node_id": "c1", "reason": "原文只验证了高一人群，初中生需要复查。"},
+                {"node_id": "p1", "reason": "原推断尚待验证。"},
+            ],
+            "search_directions": [{"query": "初中生 独立解题 提示", "reason": "补齐初中人群的证据。"}],
+        })
+
+    result = asyncio.run(analyze_condition_change(initial, conditions, model))
+    assert result.review[0].reason == "原文只验证了高一人群，初中生需要复查。"
+
+
 def test_research_preserves_patch_versions_and_adds_only_cited_sources():
     initial = snapshot()
     task = Task(id="followup", query="考前 AI 错题复盘", status="running", condition_version=initial.condition_version)
@@ -106,6 +134,31 @@ def test_research_preserves_patch_versions_and_adds_only_cited_sources():
     assert "需要复查短期条件" in patch.reason
     assert [call.args[0] for call in search.search.await_args_list] == [task.query, "高中 限时错题复盘"]
     assert search.search.await_count == MAX_SEARCHES
+
+
+def test_matching_new_candidates_combine_citations_before_addition():
+    initial = snapshot()
+    task = Task(id="followup", query="考前复盘", status="running", condition_version=initial.condition_version)
+    sources = [new_source(1), new_source(2)]
+    search = SimpleNamespace(search=AsyncMock(return_value=sources))
+
+    async def model(messages):
+        payload = json.loads(messages[1]["content"])
+        if "candidates" in payload:
+            candidate, = payload["candidates"]
+            assert candidate["source_ids"] == [source.id for source in sources]
+            return json.dumps({"add_node_ids": [candidate["id"]], "links": []})
+        return json.dumps({"points": [
+            {"kind": "evidence", "basis": "source", "text": source.text,
+             "citations": [{"source_id": source.id, "quote": source.text}]}
+            for source in sources
+        ]})
+
+    patch = asyncio.run(SupplementResearch(model).propose(initial, task, search, lambda: False))
+    assert patch.add_sources == sources
+    node, = patch.add_nodes
+    assert node.source_ids == [source.id for source in sources]
+    assert not patch.attach_sources
 
 
 @pytest.mark.parametrize("duplicate", [False, True])

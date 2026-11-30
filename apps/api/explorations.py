@@ -1,7 +1,7 @@
 """Exploration HTTP operations; upstream work takes place outside SQLite transactions."""
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from typing import Annotated
 from uuid import uuid4
 
@@ -9,15 +9,16 @@ import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
 from contracts.models import (
-    ChangeConditions, CreateExploration, Exploration, GraphPatch, Message,
+    ChangeConditions, CreateExploration, ErrorResponse, Exploration, GraphPatch, Message,
     Source, StartResearch, SubmitMessage, Task,
 )
+from contracts.ports import SearchError
 from research.conditions import ConditionImpact, ReviewItem, analyze_condition_change
 from research.extract import ChatCompletionsModel, ExtractionError, extract_points
 from research.followup import ResearchCancelled, SupplementResearch
 from research.initial_map import build_initial_map
 from . import store
-from .sources.zhihu import SearchError, ZhihuSearch
+from .sources.zhihu import ZhihuSearch
 
 router = APIRouter(prefix="/api/v1/explorations")
 log = logging.getLogger(__name__)
@@ -78,14 +79,21 @@ def get(exploration_id: str) -> Exploration:
 
 def check_version(snapshot: Exploration, expected: int) -> None:
     if snapshot.condition_version != expected:
-        raise HTTPException(409, "条件已更新，请重新载入探索")
+        raise HTTPException(409, "条件已更新，请重新载入探索", headers={"X-Prism-Conflict": "condition_version"})
 
 
 def active(task: Task | None) -> bool:
     return task is not None and task.status in ("running", "queued")
 
 
-@router.post("/{exploration_id}/conditions")
+@router.post(
+    "/{exploration_id}/conditions",
+    responses={409: {
+        "model": ErrorResponse,
+        "description": "条件或地图版本已更新，请读取最新快照后重试。",
+        "headers": {"X-Prism-Conflict": {"schema": {"type": "string", "enum": ["condition_version", "graph_version"]}}},
+    }},
+)
 async def change_conditions(
     exploration_id: str, body: ChangeConditions, http: Annotated[httpx.AsyncClient, Depends(client)],
 ) -> Exploration:
@@ -94,6 +102,8 @@ async def change_conditions(
     check_version(baseline, body.base_condition_version)
     if adopted == baseline.conditions:
         return baseline
+    previous = store.load_condition_analysis(exploration_id, baseline.condition_version)
+    previous_review_ids = previous.condition_review_ids if previous else set()
 
     async def call_if_current(messages: list[dict[str, str]]) -> str:
         check_version(store.load(exploration_id), body.base_condition_version)
@@ -106,7 +116,9 @@ async def change_conditions(
         return await model(messages)
 
     try:
-        impact = await analyze_condition_change(baseline, adopted, call_if_current)
+        impact = await analyze_condition_change(
+            baseline, adopted, call_if_current, condition_review_ids=previous_review_ids,
+        )
     except ExtractionError as exc:
         log.warning("Condition analysis unavailable: %s", exc)
         impact = ConditionImpact(
@@ -118,20 +130,24 @@ async def change_conditions(
             search_directions=[],
         )
     review_ids = {item.node_id for item in impact.review}
+    intrinsic_review_ids = {node.id for node in baseline.nodes if node.needs_review} - previous_review_ids
+    analysis = store.StoredConditionAnalysis(impact=impact, condition_review_ids=review_ids - intrinsic_review_ids)
 
     def change(snapshot: Exploration) -> None:
         check_version(snapshot, body.base_condition_version)
         if snapshot.graph_version != baseline.graph_version:
-            raise HTTPException(409, "地图已更新，请基于最新地图重试条件修改。")
+            raise HTTPException(
+                409, "地图已更新，请基于最新地图重试条件修改。", headers={"X-Prism-Conflict": "graph_version"},
+            )
         snapshot.conditions = adopted
         snapshot.condition_version += 1
-        if mark_for_review(snapshot, review_ids):
+        if update_review_flags(snapshot, review_ids, previous_review_ids):
             snapshot.graph_version += 1
         if snapshot.task and active(snapshot.task):
             snapshot.task.status = "cancelled"
             snapshot.task.detail = "条件已变化，请按新条件开始补查。"
 
-    return store.update(exploration_id, change, condition_impact=impact)
+    return store.update(exploration_id, change, analysis=analysis)
 
 
 @router.post("/{exploration_id}/messages")
@@ -146,11 +162,14 @@ def submit_message(exploration_id: str, body: SubmitMessage) -> Exploration:
     return store.update(exploration_id, change)
 
 
-def mark_for_review(snapshot: Exploration, review_ids: set[str]) -> bool:
+def update_review_flags(
+    snapshot: Exploration, review_ids: set[str], previous_review_ids: Collection[str] = (),
+) -> bool:
     changed = False
     for node in snapshot.nodes:
-        if node.id in review_ids and not node.needs_review:
-            node.needs_review = True
+        needs_review = node.id in review_ids or (node.needs_review and node.id not in previous_review_ids)
+        if needs_review != node.needs_review:
+            node.needs_review = needs_review
             changed = True
     return changed
 
@@ -176,15 +195,24 @@ def merge_research_patch(snapshot: Exploration, patch: GraphPatch) -> None:
     if (
         not review_ids <= existing_nodes
         or any(not source_ids.issuperset(node.source_ids) for node in patch.add_nodes)
+        or not existing_nodes.issuperset(patch.attach_sources)
+        or any(not source_ids.issuperset(ids) for ids in patch.attach_sources.values())
         or any(edge.origin == edge.target or {edge.origin, edge.target} - node_ids for edge in patch.add_edges)
     ):
         raise ExtractionError("补查增量引用了无效的材料、观点或关系")
 
-    review_changed = mark_for_review(snapshot, review_ids)
+    review_changed = update_review_flags(snapshot, review_ids)
+    citations_changed = False
+    for node in snapshot.nodes:
+        additions = [source_id for source_id in dict.fromkeys(patch.attach_sources.get(node.id, []))
+                     if source_id not in node.source_ids]
+        if additions:
+            node.source_ids.extend(additions)
+            citations_changed = True
     snapshot.sources.extend(patch.add_sources)
     snapshot.nodes.extend(patch.add_nodes)
     snapshot.edges.extend(patch.add_edges)
-    if review_changed or patch.add_sources or patch.add_nodes or patch.add_edges:
+    if review_changed or citations_changed or patch.add_sources or patch.add_nodes or patch.add_edges:
         snapshot.graph_version += 1
     snapshot.task.status = "completed"
     snapshot.task.detail = patch.reason
@@ -208,7 +236,8 @@ async def research(exploration_id: str, task_id: str) -> None:
                     model = model_for(http)
                 return await model(messages)
 
-            engine = SupplementResearch(call_model, impact=store.load_condition_impact(exploration_id, snapshot.condition_version))
+            analysis = store.load_condition_analysis(exploration_id, snapshot.condition_version)
+            engine = SupplementResearch(call_model, impact=analysis.impact if analysis else None)
             patch = await engine.propose(
                 snapshot, snapshot.task, source_search(http), lambda: not current(store.load(exploration_id)),
             )

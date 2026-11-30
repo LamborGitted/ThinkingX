@@ -7,7 +7,7 @@ from typing import Literal
 from uuid import NAMESPACE_URL, uuid5
 
 from contracts.models import Edge, Exploration, GraphPatch, Node, Source, Task, WireModel
-from contracts.ports import SourceSearch
+from contracts.ports import SearchError, SourceSearch
 from research.conditions import ConditionImpact
 from research.extract import ExtractionError, InvalidModelOutput, ModelCall, extract_points, generate_validated
 
@@ -58,12 +58,20 @@ async def search_new_sources(
     seen = set(known_source_ids)
     searches = 0
     had_results = False
+    partial_failure = ""
     for query in queries[:MAX_SEARCHES]:
         check_cancelled(cancelled)
         remaining = MAX_NEW_SOURCES - len(additions)
-        found = await search.search(query, limit=remaining)
-        check_cancelled(cancelled)
         searches += 1
+        try:
+            found = await search.search(query, limit=remaining)
+        except SearchError as exc:
+            check_cancelled(cancelled)
+            if not additions or exc.status not in (429, 504):
+                raise
+            partial_failure = f"。第 {searches} 次检索失败（{exc}），继续使用前一次取得的材料"
+            break
+        check_cancelled(cancelled)
         had_results = had_results or bool(found)
         for source in found:
             if source.id not in seen:
@@ -84,25 +92,36 @@ async def search_new_sources(
         result = "检索返回的材料均已存在"
     else:
         result = "检索没有返回材料"
-    return additions, result + budget_note
+    return additions, result + budget_note + partial_failure
 
 
 async def select_patch_nodes(
     snapshot: Exploration, task: Task, candidates: list[Node], model: ModelCall,
-) -> tuple[list[Node], list[Edge]]:
+) -> tuple[list[Node], list[Edge], dict[str, list[str]]]:
     def point_text_key(node: Node) -> tuple[str, str, str]:
         return node.kind, node.basis, " ".join(node.text.casefold().split())
 
     existing = {node.id: node for node in snapshot.nodes}
-    seen = {point_text_key(node) for node in snapshot.nodes}
-    candidate_map: dict[str, Node] = {}
+    existing_by_text: dict[tuple[str, str, str], Node] = {}
+    for node in snapshot.nodes:
+        existing_by_text.setdefault(point_text_key(node), node)
+    candidates_by_text: dict[tuple[str, str, str], Node] = {}
+    attachments: dict[str, list[str]] = {}
     for node in candidates:
         key = point_text_key(node)
-        if node.id not in existing and key not in seen:
-            candidate_map[node.id] = node
-            seen.add(key)
+        prior = existing_by_text.get(key)
+        if prior is not None:
+            fresh = [source_id for source_id in node.source_ids if source_id not in prior.source_ids]
+            if fresh:
+                attachments[prior.id] = list(dict.fromkeys(attachments.get(prior.id, []) + fresh))
+        elif node.id not in existing:
+            candidate = candidates_by_text.setdefault(key, node)
+            if candidate is not node:
+                source_ids = list(dict.fromkeys(candidate.source_ids + node.source_ids))
+                candidates_by_text[key] = candidate.model_copy(update={"source_ids": source_ids})
+    candidate_map = {node.id: node for node in candidates_by_text.values()}
     if not candidate_map:
-        return [], []
+        return [], [], attachments
 
     def parse_result(content: str) -> PatchPlan:
         plan = PatchPlan.model_validate_json(content)
@@ -141,7 +160,7 @@ async def select_patch_nodes(
     for origin, target, kind in links:
         identity = json.dumps([snapshot.id, origin, target, kind], ensure_ascii=False)
         edges.append(Edge(id=f"followup:{uuid5(NAMESPACE_URL, identity)}", origin=origin, target=target, kind=kind))
-    return nodes, edges
+    return nodes, edges, attachments
 
 
 class SupplementResearch:
@@ -181,20 +200,24 @@ class SupplementResearch:
         nodes: list[Node] = []
         edges: list[Edge] = []
         sources: list[Source] = []
+        attachments: dict[str, list[str]] = {}
         if found:
             context = json.dumps(
                 {"question": snapshot.question, "query": task.query, "conditions": snapshot.conditions},
                 ensure_ascii=False,
             )
             extracted = await extract_points(found, active_model, question=context)
-            nodes, edges = await select_patch_nodes(snapshot, task, extracted, active_model)
+            nodes, edges, attachments = await select_patch_nodes(snapshot, task, extracted, active_model)
             referenced = {source_id for node in nodes for source_id in node.source_ids}
+            referenced.update(source_id for source_ids in attachments.values() for source_id in source_ids)
             sources = [source for source in found if source.id in referenced]
             if nodes:
                 reason += f"。候选地图新增 {len(nodes)} 条观点、{len(edges)} 条关系"
-            else:
+            if attachments:
+                reason += f"。为 {len(attachments)} 条已有观点补充来源"
+            if not nodes and not attachments:
                 reason += "。材料中没有可用的新增观点"
-        if not nodes:
+        if not nodes and not attachments:
             reason += "。本次没有有效的地图新增"
         if reviews:
             reason += f"。{len(reviews)} 条已有观点待复查：" + "；".join(review.reason for review in reviews)
@@ -202,5 +225,5 @@ class SupplementResearch:
         return GraphPatch(
             exploration_id=snapshot.id, task_id=task.id, condition_version=task.condition_version,
             base_graph_version=snapshot.graph_version, add_sources=sources, add_nodes=nodes,
-            add_edges=edges, review_node_ids=review_ids, reason=reason,
+            add_edges=edges, attach_sources=attachments, review_node_ids=review_ids, reason=reason,
         )

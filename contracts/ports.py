@@ -4,6 +4,14 @@ from typing import Protocol
 from .models import DialogueReply, Exploration, GraphPatch, Source, SubmitDialogue, Task
 
 
+class SearchError(Exception):
+    """A source search failure with a displayable message and HTTP status."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
 class SourceSearch(Protocol):
     async def search(self, query: str, *, limit: int) -> list[Source]: ...
 

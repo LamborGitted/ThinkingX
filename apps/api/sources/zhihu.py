@@ -7,17 +7,10 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
 from contracts.models import Source
+from contracts.ports import SearchError
 
 
 SEARCH_URL = "https://developer.zhihu.com/api/v1/content/zhihu_search"
-
-
-class SearchError(Exception):
-    """可向调用方展示的错误，不含上游原始请求与响应。"""
-
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
 
 
 class SearchItem(BaseModel):

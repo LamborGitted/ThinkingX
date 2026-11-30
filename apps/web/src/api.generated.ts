@@ -309,6 +309,10 @@ export interface components {
             add_nodes: components["schemas"]["Node"][];
             /** Add Edges */
             add_edges: components["schemas"]["Edge"][];
+            /** Attach Sources */
+            attach_sources?: {
+                [key: string]: string[];
+            };
             /** Review Node Ids */
             review_node_ids: string[];
             /** Reason */
@@ -521,6 +525,16 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Exploration"];
+                };
+            };
+            /** @description 条件或地图版本已更新，请读取最新快照后重试。 */
+            409: {
+                headers: {
+                    "X-Prism-Conflict"?: "condition_version" | "graph_version";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Validation Error */
