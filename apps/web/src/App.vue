@@ -981,7 +981,7 @@ async function submitConditionsDraft() {
           .map(([key]) => key)
         conditionBase.value = latest
         conditionDraft.value = { ...latest.conditions, ...Object.fromEntries(edits) }
-        conditionError.value = '条件已在别处更新。已保留你的修改，并载入其他字段的最新值，请核对后提交。'
+        conditionError.value = '条件已在别处更新：请选择保留哪个值，其余字段已采用服务端最新值。'
       } catch {
         conditionError.value = '条件已在别处更新，暂时无法读取最新版本。草稿已保留，请稍后重试。'
       }
@@ -993,6 +993,24 @@ async function submitConditionsDraft() {
   } finally {
     submittingConditions.value = false
   }
+}
+
+function isConflicting(key: string) {
+  return conflictingFields.value.includes(key)
+}
+
+function serverConditionValue(key: string): string | undefined {
+  const conditions = conditionBase.value?.conditions ?? {}
+  return key in conditions ? conditions[key] : undefined
+}
+
+function adoptServerValue(key: string) {
+  const value = serverConditionValue(key)
+  if (value === undefined) return
+  conditionDraft.value[key] = value
+  conflictingFields.value = conflictingFields.value.filter(item => item !== key)
+  if (!conflictingFields.value.length) conditionError.value = ''
+  document.getElementById(`condition-${key}`)?.focus()
 }
 
 function updateViewportWidth() {
@@ -1486,7 +1504,10 @@ onBeforeUnmount(() => {
 
           <form class="condition-form" @submit.prevent="submitConditionsDraft">
             <div v-for="key in conditionKeys" :key="key" class="condition-field">
-              <label :for="`condition-${key}`">{{ key }}</label>
+              <div class="condition-label-row">
+                <label :for="`condition-${key}`">{{ key }}</label>
+                <span v-if="isConflicting(key)" class="condition-flag">已冲突</span>
+              </div>
               <input
                 :id="`condition-${key}`"
                 v-model="conditionDraft[key]"
@@ -1494,17 +1515,30 @@ onBeforeUnmount(() => {
                 maxlength="40"
                 autocomplete="off"
                 :disabled="submittingConditions"
+                :aria-invalid="isConflicting(key)"
+                :aria-describedby="isConflicting(key) ? `conflict-${key}` : undefined"
               >
-              <p v-if="conflictingFields.includes(key)" class="condition-hint">
-                {{ key in (conditionBase?.conditions ?? {}) ? '服务端当前值：' + conditionBase?.conditions[key] : '此条件已在服务端删除，再次提交将恢复此字段。' }}
-              </p>
+              <div v-if="isConflicting(key)" :id="`conflict-${key}`" class="condition-conflict">
+                <p class="condition-conflict-line">
+                  <span>你准备提交：</span>
+                  <strong>{{ conditionDraft[key] }}</strong>
+                </p>
+                <p v-if="serverConditionValue(key) !== undefined" class="condition-conflict-line">
+                  <span>服务端当前值：</span>
+                  <strong>{{ serverConditionValue(key) }}</strong>
+                  <button type="button" class="condition-adopt" @click="adoptServerValue(key)">采用服务端值</button>
+                </p>
+                <p v-else class="condition-conflict-line">
+                  <span>服务端已删除此字段，提交会重新加上。</span>
+                </p>
+              </div>
               <div v-if="conditionOptions[key]?.length" class="condition-suggestions" role="group" :aria-label="`${key}的常见选项`">
                 <button
                   v-for="option in conditionOptions[key]"
                   :key="option"
                   type="button"
                   class="condition-suggestion"
-                  :class="{ active: conditionDraft[key] === option }"
+                  :class="{ active: conditionDraft[key] === option, 'is-server': isConflicting(key) && serverConditionValue(key) === option }"
                   :aria-pressed="conditionDraft[key] === option"
                   :disabled="submittingConditions"
                   @click="conditionDraft[key] = option"
@@ -2510,6 +2544,15 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .condition-form { display: grid; gap: 14px; margin-top: 18px; }
 .condition-field { display: grid; gap: 6px; }
 .condition-field label { color: #929b94; font-size: 12px; }
+.condition-label-row { display: flex; align-items: center; gap: 6px; }
+.condition-flag { padding: 1px 6px; border: 1px solid #6a4b2e; border-radius: 2px; color: #e3c46a; font-size: 10px; letter-spacing: .08em; }
+.condition-conflict { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid #5d4529; border-left: 2px solid #e3c46a; border-radius: 3px; background: #241d14; }
+.condition-conflict-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 0; color: #c8c1b2; font-size: 12px; line-height: 1.5; }
+.condition-conflict-line span { color: #8f8674; }
+.condition-conflict-line strong { color: #f2ede0; font-weight: 600; }
+.condition-adopt { margin-left: auto; padding: 2px 8px; border: 1px solid #6a4b2e; border-radius: 2px; background: transparent; color: #e3c46a; font-size: 11px; cursor: pointer; }
+.condition-adopt:hover { background: #2f2617; }
+.condition-adopt:focus-visible { outline: none; border-color: #d1ff45; box-shadow: 0 0 0 1px #d1ff45; }
 .condition-field input { height: 38px; padding: 0 11px; border: 1px solid #37443e; border-radius: 5px; background: #101413; color: #e9e8de; font: inherit; font-size: 14px; }
 .condition-field input::placeholder { color: #6b7a72; }
 .condition-field input:focus-visible { outline: none; border-color: #d1ff45; box-shadow: 0 0 0 1px #d1ff45; }
@@ -2517,6 +2560,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .condition-suggestion { padding: 4px 10px; border: 1px solid #303a36; border-radius: 999px; background: transparent; color: #929b94; font: inherit; font-size: 12px; cursor: pointer; }
 .condition-suggestion:hover:not(:disabled) { border-color: #4d5f56; color: #e9e8de; }
 .condition-suggestion.active { border-color: #d1ff45; background: rgba(209, 255, 69, .08); color: #d1ff45; }
+.condition-suggestion.is-server { border-style: dashed; border-color: #e3c46a; }
 .condition-suggestion:focus-visible { outline: 2px solid #d1ff45; outline-offset: 1px; }
 .condition-suggestion:disabled { opacity: .5; cursor: not-allowed; }
 .condition-hint { margin: 0; color: #7c877f; font-size: 12px; line-height: 1.55; }
