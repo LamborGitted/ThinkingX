@@ -8,7 +8,8 @@
     "dev:fixture": "vite --mode fixture",
     "build": "vue-tsc --noEmit && vite build",
     "contracts": "openapi-typescript ../../contracts/openapi.json -o src/api.generated.ts",
-    "test": "playwright test"
+    "test": "playwright test",
+    "test:acceptance": "playwright test -c playwright.acceptance.config.ts"
   },
   "dependencies": {
     "gsap": "^3.15.0",
