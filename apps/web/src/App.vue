@@ -44,7 +44,9 @@ const error = ref('')
 const questionDraft = ref('')
 const questionNotice = ref('')
 const conditionSheetOpen = ref(false)
-const conditionDraft = reactive<Record<string, string>>({})
+const conditionBase = ref<Exploration>()
+const conditionDraft = ref<Record<string, string>>({})
+const conflictingFields = ref<string[]>([])
 const conditionError = ref('')
 const conditionNotice = ref('')
 const submittingConditions = ref(false)
@@ -90,9 +92,9 @@ function sourceTitle(sourceId: string): string {
   return snapshot.value?.sources.find(source => source.id === sourceId)?.title ?? sourceId
 }
 const focusSources = computed(() => snapshot.value?.sources.filter(source => expandedNode.value?.source_ids.includes(source.id)) ?? [])
-const conditionKeys = computed(() => Object.keys(snapshot.value?.conditions ?? {}))
+const conditionKeys = computed(() => Object.keys(conditionDraft.value))
 const conditionDirty = computed(() =>
-  conditionKeys.value.some(key => (conditionDraft[key] ?? '').trim() !== (snapshot.value?.conditions[key] ?? '')),
+  conditionKeys.value.some(key => conditionDraft.value[key].trim() !== conditionBase.value?.conditions[key]),
 )
 
 // Known teaching contexts. The contract keeps conditions as free key/value pairs,
@@ -593,7 +595,14 @@ async function closeFocus(immediate = false) {
   }
 }
 
+// A reload also starts a new generation when it reopens the same exploration.
+let workspaceGeneration = 0
+let activeRefresh: symbol | undefined
+
 function resetViewState() {
+  workspaceGeneration++
+  activeRefresh = undefined
+  dialogueSending.value = false
   expandedId.value = ''
   conditionSheetOpen.value = false
   collapsedIds.value = new Set()
@@ -654,10 +663,10 @@ watch(() => [snapshot.value?.id, snapshot.value?.task?.id, taskActive.value] as 
   let timer: number
   async function poll() {
     const before = snapshot.value
-    if (!busy.value && !submittingConditions.value && !loading.value) {
+    if (!busy.value && !submittingConditions.value && !activeRefresh && !loading.value) {
       try {
         const data = await requestSnapshot('/api/v1/explorations/' + encodeURIComponent(id!))
-        if (!stopped && before === snapshot.value && !busy.value && !submittingConditions.value && !loading.value) {
+        if (!stopped && before === snapshot.value && !busy.value && !submittingConditions.value && !activeRefresh && !loading.value) {
           snapshot.value = data
         }
       } catch {
@@ -734,7 +743,16 @@ async function researchAction() {
 async function refreshSnapshot() {
   const current = snapshot.value
   if (!current) return
-  snapshot.value = await requestSnapshot(`/api/v1/explorations/${encodeURIComponent(current.id)}`)
+  const request = Symbol()
+  activeRefresh = request
+  try {
+    const data = await requestSnapshot(`/api/v1/explorations/${encodeURIComponent(current.id)}`)
+    if (activeRefresh !== request || snapshot.value !== current) return
+    snapshot.value = data
+    return data
+  } finally {
+    if (activeRefresh === request) activeRefresh = undefined
+  }
 }
 
 async function askSelectedNode() {
@@ -743,10 +761,12 @@ async function askSelectedNode() {
   const message = dialogueDraft.value.trim()
   if (!node || !current || !message || dialogueSending.value) return
 
+  const generation = workspaceGeneration
   dialogueSending.value = true
   dialogueError.value = ''
   try {
     const reply = await askDialogue(current, { nodeId: node.id, message }, { fixture })
+    if (generation !== workspaceGeneration) return
     dialogueDraft.value = ''
     if (fixture) {
       localDialogues.value = [...localDialogues.value, {
@@ -764,20 +784,23 @@ async function askSelectedNode() {
       // The server saves the turn before it answers, so re-reading keeps the
       // page and the stored history identical after a refresh.
       await refreshSnapshot()
+      if (generation !== workspaceGeneration) return
     }
     if (reply.research_goal) showConditionNotice(`建议补查：${reply.research_goal}`)
     revealLatestTurn()
   } catch (cause) {
+    if (generation !== workspaceGeneration) return
     if (cause instanceof DialogueConflictError) {
-      dialogueError.value = '上下文已更新，已重新载入探索。请确认后再次提问。'
-      await refreshSnapshot().catch(() => undefined)
+      const latest = await refreshSnapshot().catch(() => undefined)
+      if (generation !== workspaceGeneration) return
+      dialogueError.value = latest ? '上下文已更新，已重新载入探索。请确认后再次提问。' : '上下文已更新，请重新载入探索后再次提问。'
     } else if (cause instanceof DialogueUnavailableError) {
       dialogueError.value = `${cause.message}。这条提问没有保存。`
     } else {
       dialogueError.value = cause instanceof Error ? cause.message : '提问失败，请重试。'
     }
   } finally {
-    dialogueSending.value = false
+    if (generation === workspaceGeneration) dialogueSending.value = false
   }
 }
 
@@ -814,15 +837,12 @@ function showConditionNotice(text: string) {
   conditionNoticeTimer = window.setTimeout(() => { conditionNotice.value = '' }, 4200)
 }
 
-function syncConditionDraft() {
-  if (!snapshot.value) return
-  for (const key of conditionKeys.value) conditionDraft[key] = snapshot.value.conditions[key] ?? ''
-}
-
 async function openConditions(focusKey?: string, event?: MouseEvent) {
   if (!snapshot.value) return
   if (expandedId.value) await closeFocus(true)
-  syncConditionDraft()
+  conditionBase.value = snapshot.value
+  conditionDraft.value = { ...snapshot.value.conditions }
+  conflictingFields.value = []
   conditionError.value = ''
   const trigger = event?.currentTarget
   conditionReturnFocus = trigger instanceof HTMLElement
@@ -845,17 +865,16 @@ function closeConditions() {
 }
 
 async function submitConditionsDraft() {
-  const current = snapshot.value
+  const current = conditionBase.value
   if (!current || submittingConditions.value || !conditionDirty.value) return
 
-  const next: Record<string, string> = {}
-  const emptyKey = conditionKeys.value.find(key => !(conditionDraft[key] ?? '').trim())
+  const emptyKey = conditionKeys.value.find(key => !conditionDraft.value[key].trim())
   if (emptyKey) {
     conditionError.value = `「${emptyKey}」不能为空。`
     document.getElementById(`condition-${emptyKey}`)?.focus()
     return
   }
-  for (const key of conditionKeys.value) next[key] = (conditionDraft[key] ?? '').trim()
+  const next = Object.fromEntries(conditionKeys.value.map(key => [key, conditionDraft.value[key].trim()]))
 
   submittingConditions.value = true
   conditionError.value = ''
@@ -866,11 +885,22 @@ async function submitConditionsDraft() {
     showConditionNotice(`条件 v${adopted.condition_version} 已采用，之后的补查按新条件进行。`)
   } catch (cause) {
     if (cause instanceof ConditionConflictError) {
-      await refreshSnapshot().catch(() => undefined)
-      syncConditionDraft()
-      conditionError.value = cause.detail
-        ? `${cause.detail}。已载入最新版本，请确认后再次提交。`
-        : '条件已在别处更新，已载入最新版本，请确认后再次提交。'
+      try {
+        const latest = await refreshSnapshot() ?? snapshot.value
+        if (!latest || latest.id !== current.id || latest.condition_version <= current.condition_version) {
+          conditionError.value = '条件已更新，当前版本尚未载入。草稿已保留，请重试。'
+          return
+        }
+        const edits = Object.entries(next).filter(([key, value]) => value !== current.conditions[key])
+        conflictingFields.value = edits
+          .filter(([key, value]) => latest.conditions[key] !== current.conditions[key] && latest.conditions[key] !== value)
+          .map(([key]) => key)
+        conditionBase.value = latest
+        conditionDraft.value = { ...latest.conditions, ...Object.fromEntries(edits) }
+        conditionError.value = '条件已在别处更新。已保留你的修改，并载入其他字段的最新值，请核对后提交。'
+      } catch {
+        conditionError.value = '条件已在别处更新，暂时无法读取最新版本。草稿已保留，请稍后重试。'
+      }
     } else if (cause instanceof ConditionRequestError) {
       conditionError.value = cause.detail || `提交条件失败（HTTP ${cause.status}），请稍后重试。`
     } else {
@@ -893,7 +923,7 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
   if (conditionSheetOpen.value) {
     event.preventDefault()
-    closeConditions()
+    if (!submittingConditions.value) closeConditions()
     return
   }
   if (expandedId.value) {
@@ -1335,7 +1365,7 @@ onBeforeUnmount(() => {
     </Teleport>
 
     <Teleport to="body">
-      <div v-if="conditionSheetOpen && snapshot" class="condition-layer" @click.self="closeConditions()">
+      <div v-if="conditionSheetOpen && snapshot" class="condition-layer" @click.self="!submittingConditions && closeConditions()">
         <section
           ref="conditionSheetEl"
           class="condition-sheet"
@@ -1349,7 +1379,7 @@ onBeforeUnmount(() => {
               <p class="condition-eyebrow">目标与适用条件</p>
               <h2 id="condition-title">换一组条件，再看这条路</h2>
             </div>
-            <button type="button" class="condition-close" aria-label="关闭条件面板" @click="closeConditions()">×</button>
+            <button type="button" class="condition-close" aria-label="关闭条件面板" :disabled="submittingConditions" @click="closeConditions()">×</button>
           </header>
 
           <p class="condition-goal">
@@ -1369,6 +1399,9 @@ onBeforeUnmount(() => {
                 autocomplete="off"
                 :disabled="submittingConditions"
               >
+              <p v-if="conflictingFields.includes(key)" class="condition-hint">
+                {{ key in (conditionBase?.conditions ?? {}) ? '服务端当前值：' + conditionBase?.conditions[key] : '此条件已在服务端删除，再次提交将恢复此字段。' }}
+              </p>
               <div v-if="conditionOptions[key]?.length" class="condition-suggestions" role="group" :aria-label="`${key}的常见选项`">
                 <button
                   v-for="option in conditionOptions[key]"

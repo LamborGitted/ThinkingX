@@ -14,3 +14,6 @@ jobs:
       - run: npm --prefix apps/web run contracts
       - run: git diff --exit-code -- apps/web/src/api.generated.ts
       - run: npm --prefix apps/web run build
+      - run: npx playwright install --with-deps chromium --only-shell
+        working-directory: apps/web
+      - run: npm --prefix apps/web test
