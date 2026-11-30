@@ -2,6 +2,7 @@ import asyncio
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -9,7 +10,9 @@ from fastapi.testclient import TestClient
 
 from apps.api import explorations, store
 from apps.api.main import app
-from contracts.models import Source
+from contracts.models import GraphPatch, Node, Source
+from contracts.ports import SearchError
+from research.conditions import ConditionImpact, ReviewItem, SearchDirection
 
 PATH = "/api/v1/explorations"
 MATERIAL = Source(id="s1", provider="zhihu", title="学习", author=None, url="https://www.zhihu.com/",
@@ -18,6 +21,13 @@ MATERIAL = Source(id="s1", provider="zhihu", title="学习", author=None, url="h
 
 def model_reply(messages):
     data = json.loads(messages[1]["content"])
+    if "changes" in data:
+        review = [{"node_id": p["id"], "reason": "原有观点仍需复查。"} for p in data["points"] if p["needs_review"]]
+        return {
+            "applicable_node_ids": [p["id"] for p in data["points"] if not p["needs_review"]],
+            "review": review,
+            "search_directions": [{"query": "学习提示的适用条件", "reason": "核对证据范围。"}] if review else [],
+        }
     if "points" in data:
         return {"dimensions": [{"question": "什么时候看提示？", "groups": [[p["id"]] for p in data["points"]],
                                 "gap": None}], "relationships": []}
@@ -73,7 +83,9 @@ def test_create_restore_message_and_concurrent_conditions(api):
         return api.post(path + "/conditions", json={"conditions": {"目标": value}, "base_condition_version": 1})
 
     with ThreadPoolExecutor(2) as pool:
-        assert sorted(r.status_code for r in pool.map(edit, ["A", "B"])) == [200, 409]
+        accepted, conflict = sorted(pool.map(edit, ["A", "B"]), key=lambda response: response.status_code)
+    assert accepted.status_code == 200 and conflict.status_code == 409
+    assert conflict.headers["X-Prism-Conflict"] == "condition_version"
     with TestClient(app) as restarted:
         restored = restarted.get(path).json()
     assert restored["messages"] == [{"text": "为什么？", "node_id": node, "condition_version": 1}]
@@ -101,12 +113,12 @@ def test_stop_prevents_late_write(api, monkeypatch):
     path = f"{PATH}/{saved['id']}"
     entered, release = threading.Event(), threading.Event()
 
-    async def slow(http, query):
+    async def slow(query, *, limit):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
         return [MATERIAL]
 
-    monkeypatch.setattr(explorations, "search", slow)
+    monkeypatch.setattr(explorations, "source_search", lambda _: SimpleNamespace(search=slow))
     body = {"query": "补充材料", "base_condition_version": 1}
     with ThreadPoolExecutor(1) as pool:
         start = pool.submit(api.post, path + "/tasks", json=body)
@@ -123,24 +135,301 @@ def test_stop_prevents_late_write(api, monkeypatch):
     assert final["graph_version"] == saved["graph_version"]
 
 
-def test_research_persists_new_evidence(api, monkeypatch):
+@pytest.mark.parametrize("second_failure", [None, 429, 504])
+def test_conditions_guide_research_and_persist_new_evidence(api, monkeypatch, second_failure):
+    saved = api.post(PATH, json={"question": "怎样学习？"}).json()
+    path = f"{PATH}/{saved['id']}"
+    point = next(node for node in saved["nodes"] if node["basis"] == "source")
+    searches = []
+    followup = "限时复盘 提示步骤"
+    excerpt = "考前先独立限时复盘，卡住后再查看漏掉的步骤。"
+    material = MATERIAL.model_copy(update={"text": excerpt})
+
+    async def found(query, *, limit):
+        searches.append((query, limit))
+        if second_failure:
+            if query == followup:
+                raise SearchError(second_failure, "知乎限流" if second_failure == 429 else "知乎搜索超时")
+            return [material]
+        return [material] if query == followup else []
+
+    async def respond(messages):
+        data = json.loads(messages[1]["content"])
+        if "changes" in data:
+            assert data["changes"] == {"目标": {"before": None, "after": "考前查漏补缺"}}
+            return json.dumps({
+                "applicable_node_ids": [item["id"] for item in data["points"] if item["id"] != point["id"]],
+                "review": [{"node_id": point["id"], "reason": "原依据未覆盖限时复盘。"}],
+                "search_directions": [{"query": followup, "reason": "查考前限时场景。"}],
+            })
+        if "candidates" in data:
+            new_id = data["candidates"][0]["id"]
+            return json.dumps({"add_node_ids": [new_id], "links": [
+                {"kind": "qualifies", "origin": new_id, "target": point["id"]},
+            ]})
+        return json.dumps({"points": [{"kind": "premise", "basis": "source", "text": excerpt,
+                        "citations": [{"source_id": material.id, "quote": excerpt}]}]})
+
+    monkeypatch.setattr(explorations, "source_search", lambda _: SimpleNamespace(search=found))
+    monkeypatch.setattr(explorations, "model_for", lambda _: respond)
+    changed = api.post(path + "/conditions", json={"conditions": {"目标": "考前查漏补缺"}, "base_condition_version": 1})
+    assert changed.status_code == 200
+    updated = changed.json()
+    assert updated["condition_version"] == 2
+    assert updated["graph_version"] == saved["graph_version"] + 1
+    assert next(node for node in updated["nodes"] if node["id"] == point["id"])["needs_review"]
+    assert store.load_condition_analysis(saved["id"], 1) is None
+    assert store.load_condition_analysis(saved["id"], 2).impact.search_directions[0].query == followup
+    assert api.post(path + "/tasks", json={"query": "补查", "base_condition_version": 1}).status_code == 409
+    with TestClient(app) as restarted:
+        assert restarted.post(path + "/tasks", json={"query": "补查", "base_condition_version": 2}).status_code == 202
+        after = restarted.get(path).json()
+    assert searches == [("补查", 4), (followup, 3 if second_failure else 4)]
+    assert after["task"]["status"] == "completed"
+    assert "原依据未覆盖限时复盘" in after["task"]["detail"]
+    if second_failure:
+        assert "第 2 次检索失败" in after["task"]["detail"]
+        assert ("限流" if second_failure == 429 else "超时") in after["task"]["detail"]
+    assert after["graph_version"] == updated["graph_version"] + 1
+    assert after["sources"][-1]["id"] == material.id
+    assert after["nodes"][-1]["source_ids"] == [material.id]
+    assert after["edges"][-1]["origin"] == after["nodes"][-1]["id"]
+    assert after["edges"][-1]["target"] == point["id"]
+
+
+def test_condition_review_flags_clear_after_model_recovers(api, monkeypatch):
+    saved = api.post(PATH, json={"question": "怎样学习？", "conditions": {"目标": "理解"}}).json()
+    path = f"{PATH}/{saved['id']}"
+    original = next(node for node in saved["nodes"] if node["basis"] == "source")
+    inference = Node(id="inference", kind="premise", text="尚待验证的推断", basis="inference", source_ids=[], needs_review=True)
+
+    def add_inference(snapshot):
+        snapshot.nodes.append(inference)
+        snapshot.graph_version += 1
+
+    before = store.update(saved["id"], add_inference)
+    monkeypatch.delenv("PRISM_MODEL_NAME")
+
+    response = api.post(path + "/conditions", json={"conditions": {"目标": "复盘"}, "base_condition_version": 1})
+
+    assert response.status_code == 200
+    updated = response.json()
+    assert updated["conditions"] == {"目标": "复盘"}
+    assert updated["graph_version"] == before.graph_version + 1
+    assert {n["id"] for n in updated["nodes"] if n["needs_review"]} == {original["id"], inference.id}
+    analysis = store.load_condition_analysis(saved["id"], 2)
+    assert analysis.condition_review_ids == {original["id"]}
+    assert not analysis.impact.search_directions
+
+    monkeypatch.setenv("PRISM_MODEL_NAME", "test")
+    with TestClient(app) as restarted:
+        restored = restarted.post(path + "/conditions", json={"conditions": {"目标": "理解"}, "base_condition_version": 2})
+        assert restored.status_code == 200
+        assert restarted.get(path).json() == restored.json()
+    result = restored.json()
+    assert result["conditions"] == {"目标": "理解"}
+    assert result["condition_version"] == 3
+    assert result["graph_version"] == updated["graph_version"] + 1
+    assert result["nodes"] == [node.model_dump() for node in before.nodes]
+    assert not store.load_condition_analysis(saved["id"], 3).condition_review_ids
+
+
+def test_legacy_condition_analysis_preserves_flags_with_unknown_origin(api):
+    saved = api.post(PATH, json={"question": "怎样学习？"}).json()
+    source_node = next(node for node in saved["nodes"] if node["basis"] == "source")
+    impact = ConditionImpact(applicable_node_ids=[], review=[ReviewItem(node_id=source_node["id"], reason="原有标记")],
+                             search_directions=[SearchDirection(query="原有查询", reason="核对材料")])
+
+    def mark_legacy_node(snapshot):
+        next(node for node in snapshot.nodes if node.id == source_node["id"]).needs_review = True
+
+    store.update(saved["id"], mark_legacy_node)
+    with store.connection() as db:
+        db.execute("INSERT INTO condition_impacts VALUES (?, ?, ?)", (saved["id"], 1, impact.model_dump_json()))
+    assert store.load_condition_analysis(saved["id"], 1).impact == impact
+
+    result = api.post(f"{PATH}/{saved['id']}/conditions", json={"conditions": {"目标": "理解"}, "base_condition_version": 1})
+    assert result.status_code == 200
+    assert next(node for node in result.json()["nodes"] if node["id"] == source_node["id"])["needs_review"]
+    assert result.json()["graph_version"] == saved["graph_version"]
+
+
+def test_research_without_new_material_completes_without_graph_changes(api, monkeypatch):
     saved = api.post(PATH, json={"question": "怎样学习？"}).json()
     path = f"{PATH}/{saved['id']}"
 
-    async def found(http, query):
-        return [MATERIAL]
+    async def duplicates(query, *, limit):
+        return [Source.model_validate(source) for source in saved["sources"]]
 
-    async def respond(messages):
-        return json.dumps(model_reply(messages))
-
-    monkeypatch.setattr(explorations, "search", found)
-    monkeypatch.setattr(explorations, "model_for", lambda _: respond)
+    monkeypatch.setattr(explorations, "source_search", lambda _: SimpleNamespace(search=duplicates))
+    monkeypatch.delenv("PRISM_MODEL_NAME")
     assert api.post(path + "/tasks", json={"query": "补查", "base_condition_version": 1}).status_code == 202
     after = api.get(path).json()
     assert after["task"]["status"] == "completed"
+    assert "均已存在" in after["task"]["detail"]
+    for key in ("graph_version", "nodes", "edges", "sources"):
+        assert after[key] == saved[key]
+
+
+def test_first_search_failure_marks_task_failed_without_changing_graph(api, monkeypatch):
+    saved = api.post(PATH, json={"question": "怎样学习？"}).json()
+    path = f"{PATH}/{saved['id']}"
+    queries = []
+
+    async def fail_search(query, *, limit):
+        queries.append(query)
+        raise SearchError(429, "知乎限流")
+
+    monkeypatch.setattr(explorations, "source_search", lambda _: SimpleNamespace(search=fail_search))
+    monkeypatch.setattr(explorations, "model_for", lambda _: pytest.fail("search never produced any material"))
+    assert api.post(path + "/tasks", json={"query": "补查", "base_condition_version": 1}).status_code == 202
+    after = api.get(path).json()
+    assert queries == ["补查"]
+    assert after["task"]["status"] == "failed"
+    assert after["task"]["detail"] == "知乎限流"
+    for key in ("graph_version", "nodes", "edges", "sources"):
+        assert after[key] == saved[key]
+
+
+def test_cancel_during_second_failed_search_never_uses_first_material(api, monkeypatch):
+    saved = api.post(PATH, json={"question": "怎样学习？"}).json()
+    path = f"{PATH}/{saved['id']}"
+    impact = ConditionImpact(applicable_node_ids=[], review=[], search_directions=[SearchDirection(query="次选", reason="补查")])
+    store.update(saved["id"], lambda _: None, analysis=store.StoredConditionAnalysis(impact=impact, condition_review_ids=set()))
+    entered, release = threading.Event(), threading.Event()
+
+    async def slow(query, *, limit):
+        if query == "补查":
+            return [MATERIAL]
+        assert query == "次选"
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        raise SearchError(504, "知乎搜索超时")
+
+    monkeypatch.setattr(explorations, "source_search", lambda _: SimpleNamespace(search=slow))
+    monkeypatch.setattr(explorations, "model_for", lambda _: pytest.fail("cancelled research skipped the model"))
+    with ThreadPoolExecutor(1) as pool:
+        start = pool.submit(api.post, path + "/tasks", json={"query": "补查", "base_condition_version": 1})
+        try:
+            assert entered.wait(5)
+            task = api.get(path).json()["task"]
+            assert api.post(f"{path}/tasks/{task['id']}/stop").json()["task"]["status"] == "cancelled"
+        finally:
+            release.set()
+        assert start.result().status_code == 202
+    after = api.get(path).json()
+    assert after["task"]["status"] == "cancelled"
+    for key in ("graph_version", "nodes", "edges", "sources"):
+        assert after[key] == saved[key]
+
+
+def test_independent_citation_reuses_original_node_and_repeat_has_no_changes(api, monkeypatch):
+    saved = api.post(PATH, json={"question": "怎样学习？"}).json()
+    path = f"{PATH}/{saved['id']}"
+    point = next(node for node in saved["nodes"] if node["basis"] == "source")
+    searches, extractions = [], []
+
+    async def search_again(query, *, limit):
+        searches.append(query)
+        return [MATERIAL, MATERIAL]
+
+    async def extract_once(messages):
+        data = json.loads(messages[1]["content"])
+        assert [source["id"] for source in data["sources"]] == [MATERIAL.id]
+        extractions.append(data)
+        return json.dumps({"points": [{
+            "kind": point["kind"], "basis": point["basis"], "text": point["text"],
+            "citations": [{"source_id": MATERIAL.id, "quote": MATERIAL.text}],
+        }]})
+
+    monkeypatch.setattr(explorations, "source_search", lambda _: SimpleNamespace(search=search_again))
+    monkeypatch.setattr(explorations, "model_for", lambda _: extract_once)
+    body = {"query": "核对证据", "base_condition_version": 1}
+    assert api.post(path + "/tasks", json=body).status_code == 202
+    after = api.get(path).json()
+    assert after["task"]["status"] == "completed"
+    assert "为 1 条已有观点补充来源" in after["task"]["detail"]
     assert after["graph_version"] == saved["graph_version"] + 1
-    assert after["nodes"][-1]["source_ids"] == [MATERIAL.id]
-    assert after["edges"][-1]["origin"] == after["nodes"][-1]["id"]
+    assert after["edges"] == saved["edges"]
+    updated = {**point, "source_ids": [*point["source_ids"], MATERIAL.id]}
+    assert after["nodes"] == [updated if node == point else node for node in saved["nodes"]]
+    assert after["sources"] == [*saved["sources"], MATERIAL.model_dump(mode="json")]
+
+    assert api.post(path + "/tasks", json=body).status_code == 202
+    repeated = api.get(path).json()
+    assert searches == ["核对证据", "核对证据"] and len(extractions) == 1
+    assert repeated["task"]["status"] == "completed"
+    assert "均已存在" in repeated["task"]["detail"]
+    for key in ("graph_version", "nodes", "edges", "sources"):
+        assert repeated[key] == after[key]
+
+
+def test_research_finishing_during_condition_analysis_returns_graph_conflict(api, monkeypatch):
+    saved = api.post(PATH, json={"question": "怎样学习？"}).json()
+    path = f"{PATH}/{saved['id']}"
+    point_id = next(node["id"] for node in saved["nodes"] if node["basis"] == "source")
+    entered, release = threading.Event(), threading.Event()
+
+    async def pending_analysis(messages):
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        return json.dumps(model_reply(messages))
+
+    async def add_citation(self, snapshot, task, search, cancelled):
+        return GraphPatch(
+            exploration_id=snapshot.id, task_id=task.id, condition_version=task.condition_version,
+            base_graph_version=snapshot.graph_version, add_sources=[MATERIAL], add_nodes=[], add_edges=[],
+            attach_sources={point_id: [MATERIAL.id]}, review_node_ids=[], reason="补充来源",
+        )
+
+    monkeypatch.setattr(explorations, "model_for", lambda _: pending_analysis)
+    monkeypatch.setattr(explorations.SupplementResearch, "propose", add_citation)
+    edit = {"conditions": {"目标": "理解"}, "base_condition_version": 1}
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(api.post, path + "/conditions", json=edit)
+        try:
+            assert entered.wait(5)
+            assert api.post(path + "/tasks", json={"query": "补查", "base_condition_version": 1}).status_code == 202
+        finally:
+            release.set()
+        conflict = pending.result()
+    assert conflict.status_code == 409
+    assert conflict.headers["X-Prism-Conflict"] == "graph_version"
+    current = api.get(path).json()
+    assert current["task"]["status"] == "completed"
+    assert current["graph_version"] == saved["graph_version"] + 1
+    assert current["conditions"] == saved["conditions"] and current["condition_version"] == 1
+    assert store.load_condition_analysis(saved["id"], 1) is None
+    retry = api.post(path + "/conditions", json=edit)
+    assert retry.status_code == 200
+    assert retry.json()["condition_version"] == 2
+    assert retry.json()["graph_version"] == current["graph_version"]
+
+
+@pytest.mark.parametrize("problem", ["node_reference", "attachment_reference", "stale_graph"])
+def test_invalid_patch_leaves_graph_intact(api, monkeypatch, problem):
+    saved = api.post(PATH, json={"question": "怎样学习？"}).json()
+    path = f"{PATH}/{saved['id']}"
+    point_id = next(node["id"] for node in saved["nodes"] if node["basis"] == "source")
+
+    async def invalid_patch(self, snapshot, task, search, cancelled):
+        return GraphPatch(
+            exploration_id=snapshot.id, task_id=task.id, condition_version=task.condition_version,
+            base_graph_version=snapshot.graph_version + (problem == "stale_graph"),
+            add_sources=[MATERIAL], add_edges=[], review_node_ids=[point_id],
+            attach_sources={point_id: [MATERIAL.id, "missing-source"] if problem == "attachment_reference" else [MATERIAL.id]},
+            add_nodes=[Node(id="new-evidence", kind="evidence", basis="source", text="待验证的新观点",
+                            source_ids=["missing-source" if problem == "node_reference" else MATERIAL.id],
+                            needs_review=False)], reason="invalid patch",
+        )
+
+    monkeypatch.setattr(explorations.SupplementResearch, "propose", invalid_patch)
+    assert api.post(path + "/tasks", json={"query": "补查", "base_condition_version": 1}).status_code == 202
+    after = api.get(path).json()
+    assert after["task"]["status"] == "failed"
+    assert ("版本不匹配" if problem == "stale_graph" else "引用了无效") in after["task"]["detail"]
+    for key in ("graph_version", "nodes", "edges", "sources"):
+        assert after[key] == saved[key]
 
 
 @pytest.mark.parametrize("cancel", ["stop", "change_conditions"])
@@ -150,16 +439,18 @@ def test_cancel_during_invalid_model_reply_skips_retry(api, monkeypatch, cancel)
     entered, release = threading.Event(), threading.Event()
     calls = []
 
-    async def found(http, query):
+    async def found(query, *, limit):
         return [MATERIAL]
 
     async def respond(messages):
+        if "changes" in json.loads(messages[1]["content"]):
+            return json.dumps(model_reply(messages))
         calls.append(messages)
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
         return "invalid JSON"
 
-    monkeypatch.setattr(explorations, "search", found)
+    monkeypatch.setattr(explorations, "source_search", lambda _: SimpleNamespace(search=found))
     monkeypatch.setattr(explorations, "model_for", lambda _: respond)
     with ThreadPoolExecutor(1) as pool:
         start = pool.submit(api.post, path + "/tasks", json={"query": "补查", "base_condition_version": 1})

@@ -118,6 +118,27 @@
               }
             }
           },
+          "409": {
+            "description": "条件或地图版本已更新，请读取最新快照后重试。",
+            "headers": {
+              "X-Prism-Conflict": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "condition_version",
+                    "graph_version"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -812,6 +833,16 @@
             },
             "type": "array",
             "title": "Add Edges"
+          },
+          "attach_sources": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Attach Sources"
           },
           "review_node_ids": {
             "items": {

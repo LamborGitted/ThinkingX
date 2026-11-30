@@ -1147,10 +1147,17 @@ async function submitConditionsDraft() {
     showConditionNotice(`条件 v${adopted.condition_version} 已采用，之后的补查按新条件进行。`)
   } catch (cause) {
     if (cause instanceof ConditionConflictError) {
+      const graphConflict = cause.kind === 'graph_version'
       try {
         const latest = await refreshSnapshot() ?? snapshot.value
+        if (graphConflict && latest?.id === current.id && latest.condition_version === current.condition_version
+          && latest.graph_version > current.graph_version) {
+          conditionBase.value = latest
+          conditionError.value = '地图已更新。草稿已保留，请基于最新地图重试。'
+          return
+        }
         if (!latest || latest.id !== current.id || latest.condition_version <= current.condition_version) {
-          conditionError.value = '条件已更新，当前版本尚未载入。草稿已保留，请重试。'
+          conditionError.value = `${graphConflict ? '地图' : '条件'}已更新，当前版本尚未载入。草稿已保留，请重试。`
           return
         }
         const edits = Object.entries(next).filter(([key, value]) => value !== current.conditions[key])
@@ -1161,7 +1168,7 @@ async function submitConditionsDraft() {
         conditionDraft.value = { ...latest.conditions, ...Object.fromEntries(edits) }
         conditionError.value = '条件已在别处更新：请选择保留哪个值，其余字段已采用服务端最新值。'
       } catch {
-        conditionError.value = '条件已在别处更新，暂时无法读取最新版本。草稿已保留，请稍后重试。'
+        conditionError.value = `${graphConflict ? '地图' : '条件'}已更新，暂时无法读取最新版本。草稿已保留，请稍后重试。`
       }
     } else if (cause instanceof ConditionRequestError) {
       conditionError.value = cause.detail || `提交条件失败（HTTP ${cause.status}），请稍后重试。`

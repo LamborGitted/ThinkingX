@@ -126,6 +126,7 @@ class GraphPatch(WireModel):
     add_sources: list[Source]
     add_nodes: list[Node]
     add_edges: list[Edge]
+    attach_sources: dict[str, list[str]] = Field(default_factory=dict)
     review_node_ids: list[str]
     reason: str
 

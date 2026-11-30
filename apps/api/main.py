@@ -7,12 +7,13 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query
 
 from contracts.models import Exploration, GraphPatch, Source
+from contracts.ports import SearchError
 from research.example import ExampleEngine
 from .dialogues import router as dialogues_router
 from .explorations import router
 from .store import recover_interrupted_tasks
 from .sources.fixture import EXAMPLES, FixtureSearch
-from .sources.zhihu import SearchError, ZhihuSearch
+from .sources.zhihu import ZhihuSearch
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

@@ -16,7 +16,7 @@ from apps.api.sources.fixture import EXAMPLES
 from contracts.models import DialogueCitation, DialogueReply, Exploration
 from research.dialogue_context import CONTEXT_CHAR_LIMIT
 
-EXAMPLE = json.loads((EXAMPLES / "dialogue.json").read_text())
+EXAMPLE = json.loads((EXAMPLES / "dialogue.json").read_text(encoding="utf-8"))
 SNAPSHOT = Exploration.model_validate_json((EXAMPLES / "exploration.json").read_bytes())
 PATH = f"/api/v1/explorations/{SNAPSHOT.id}"
 
@@ -281,12 +281,14 @@ def model_api(api, monkeypatch):
                 yield http
 
         app.dependency_overrides[dialogues.client] = model_client
+        app.dependency_overrides[explorations.client] = model_client
         return received
 
     try:
         yield client, script_model
     finally:
         app.dependency_overrides.pop(dialogues.client, None)
+        app.dependency_overrides.pop(explorations.client, None)
 
 
 SUPPORTED = {"unsupported_claims": []}
@@ -723,6 +725,11 @@ def test_truncated_permission_is_identified_by_field_in_generation_and_review(mo
         "题型": "独立解题",
         **{f"背景{index}": "背景资料" * (350 + index) for index in range(4)},
     }
+    script_model({
+        "applicable_node_ids": [],
+        "review": [{"node_id": node.id, "reason": "适用范围待核对。"} for node in SNAPSHOT.nodes if node.kind != "question"],
+        "search_directions": [{"query": "计分阶段 AI 使用规则", "reason": "补充计分阶段的规则。"}],
+    })
     changed = client.post(PATH + "/conditions", json={
         "conditions": conditions, "base_condition_version": SNAPSHOT.condition_version,
     })
@@ -740,6 +747,7 @@ def test_truncated_permission_is_identified_by_field_in_generation_and_review(mo
     response = client.post(PATH + "/dialogues", json={
         **EXAMPLE["request"],
         "condition_version": changed.json()["condition_version"],
+        "graph_version": changed.json()["graph_version"],
         "message": "计分阶段允许使用 AI 吗？",
     })
 

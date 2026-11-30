@@ -2,10 +2,10 @@ import type { components } from './api.generated'
 
 type Exploration = components['schemas']['Exploration']
 
-/** 服务端条件版本已变化（409）。调用方应提示重新载入，而不是覆盖别人的修改。 */
+/** 提交条件时遇到的地图或条件版本冲突。 */
 export class ConditionConflictError extends Error {
-  constructor(readonly detail = '') {
-    super(detail || '条件版本已更新，请重新载入探索')
+  constructor(readonly detail = '', readonly kind: 'condition_version' | 'graph_version' = 'condition_version') {
+    super(detail || (kind === 'graph_version' ? '地图已更新，请重新载入探索' : '条件版本已更新，请重新载入探索'))
     this.name = 'ConditionConflictError'
   }
 }
@@ -46,7 +46,10 @@ async function postConditions(explorationId: string, payload: ConditionPayload):
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
-  if (response.status === 409) throw new ConditionConflictError(await errorDetail(response))
+  if (response.status === 409) {
+    const kind = response.headers.get('X-Prism-Conflict') === 'graph_version' ? 'graph_version' : 'condition_version'
+    throw new ConditionConflictError(await errorDetail(response), kind)
+  }
   if (!response.ok) throw new ConditionRequestError(response.status, await errorDetail(response))
   return (await response.json()) as Exploration
 }
