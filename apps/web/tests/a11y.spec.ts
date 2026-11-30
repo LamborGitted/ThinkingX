@@ -1,0 +1,81 @@
+import { expect, test } from '@playwright/test'
+
+const snapshot = {
+  id: 'a11y-demo',
+  question: '这条观点站得住吗？',
+  conditions: { 学习目标: '独立解题', 使用方式: '先尝试，再看提示' },
+  condition_version: 2,
+  graph_version: 1,
+  sources: [
+    {
+      id: 'fixture:notes-01',
+      provider: 'fixture',
+      title: '解题后的复盘',
+      author: null,
+      url: null,
+      text: '我做题后先复盘，再看提示。',
+      text_scope: 'excerpt'
+    }
+  ],
+  nodes: [
+    { id: 'q1', kind: 'question', text: '这条观点站得住吗？', basis: 'user_input', source_ids: [], needs_review: false },
+    {
+      id: 'c1',
+      kind: 'claim',
+      text: '复盘能帮助学生发现遗漏。',
+      basis: 'source',
+      source_ids: ['fixture:notes-01'],
+      needs_review: false
+    }
+  ],
+  edges: [{ id: 'e1', origin: 'c1', target: 'q1', kind: 'addresses' }],
+  task: null
+}
+
+async function openSnapshot(page: import('@playwright/test').Page) {
+  await page.route('**/api/v1/explorations/a11y-demo', route => route.fulfill({ json: snapshot }))
+  await page.goto('/?exploration=a11y-demo')
+}
+
+test('condition dialog keeps Tab inside and returns focus to its trigger', async ({ page }) => {
+  await openSnapshot(page)
+  const trigger = page.locator('.condition-version')
+  await trigger.click()
+  const sheet = page.locator('.condition-sheet')
+  await expect(sheet).toBeVisible()
+
+  const focusables = sheet.locator('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')
+  const count = await focusables.count()
+  const first = focusables.nth(0)
+  const last = focusables.nth(count - 1)
+
+  await last.focus()
+  await page.keyboard.press('Tab')
+  await expect(first).toBeFocused()
+
+  await first.focus()
+  await page.keyboard.press('Shift+Tab')
+  await expect(last).toBeFocused()
+
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+})
+
+test('expanded node dialog keeps Tab inside', async ({ page }) => {
+  await openSnapshot(page)
+  await page.locator('.node-expand').first().click()
+  const card = page.locator('.node-focus-card')
+  await expect(card).toBeVisible()
+
+  const focusables = card.locator('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])')
+  const count = await focusables.count()
+  const first = focusables.nth(0)
+  const last = focusables.nth(count - 1)
+
+  await last.focus()
+  await page.keyboard.press('Tab')
+  await expect(first).toBeFocused()
+
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.node-focus-card')).toHaveCount(0)
+})

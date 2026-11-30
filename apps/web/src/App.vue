@@ -1199,7 +1199,36 @@ function updateViewportWidth() {
   })
 }
 
+function trapTabIn(event: KeyboardEvent, root: HTMLElement | undefined) {
+  if (!root) return
+  const items = Array.from(root.querySelectorAll<HTMLElement>(
+    'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  )).filter(el => el.offsetWidth > 0 || el.offsetHeight > 0)
+  if (!items.length) return
+  const first = items[0]
+  const last = items[items.length - 1]
+  const active = document.activeElement as HTMLElement | null
+  const inside = active ? root.contains(active) : false
+  if (event.shiftKey && (!inside || active === first)) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (!inside || active === last)) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
 function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Tab') {
+    if (conditionSheetOpen.value) {
+      trapTabIn(event, conditionSheetEl.value)
+      return
+    }
+    if (expandedId.value) {
+      trapTabIn(event, focusCardEl.value)
+    }
+    return
+  }
   if (event.key !== 'Escape') return
   if (conditionSheetOpen.value) {
     event.preventDefault()
