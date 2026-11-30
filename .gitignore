@@ -13,3 +13,4 @@ dist/
 .impeccable/
 .taste-skill/
 apps/web/test-results/
+pytest-of-*

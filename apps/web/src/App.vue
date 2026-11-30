@@ -7,6 +7,7 @@ import type { components } from './api.generated'
 import SourceCard from './components/SourceCard.vue'
 import { ConditionConflictError, ConditionRequestError, submitConditions as submitConditionChange } from './condition-service'
 import { ask as askDialogue, DialogueConflictError, DialogueUnavailableError } from './dialogue-service'
+import { diffGraph } from './map/diff'
 
 gsap.registerPlugin(Draggable, InertiaPlugin)
 
@@ -59,6 +60,16 @@ const dialogueError = ref('')
 const localDialogues = ref<DialogueTurn[]>([])
 const highlightedSourceId = ref('')
 const detailScrollEl = ref<HTMLElement>()
+const recentNodeIds = ref<string[]>([])
+const recentEdgeIds = ref<string[]>([])
+const recentSourceIds = ref<string[]>([])
+const deltaNote = ref('')
+const deltaReason = ref('')
+const simBusy = ref(false)
+const recentNodeSet = computed(() => new Set(recentNodeIds.value))
+const recentEdgeSet = computed(() => new Set(recentEdgeIds.value))
+const recentSourceSet = computed(() => new Set(recentSourceIds.value))
+let deltaTimer: number | undefined
 const zoom = ref(1)
 const collapsedIds = ref<Set<string>>(new Set())
 const dragOffsets = reactive(new Map<string, Point>())
@@ -198,93 +209,80 @@ const relationColors: Record<Edge['kind'], string> = {
 
 const layerOrder: Node['basis'][] = ['user_input', 'source', 'inference']
 
-// Order nodes inside each fixed layer so related nodes sit next to each other.
-// A barycenter sweep keeps edges short without letting layout leak into the data.
-const orderedNodes = computed(() => {
-  const nodes = snapshot.value?.nodes ?? []
-  const edges = snapshot.value?.edges ?? []
-  const groups = new Map<Node['basis'], Node[]>(layerOrder.map(layer => [layer, [] as Node[]]))
-  for (const node of nodes) groups.get(node.basis)?.push(node)
-
-  const neighbors = new Map<string, string[]>()
-  for (const edge of edges) {
-    neighbors.set(edge.origin, [...(neighbors.get(edge.origin) ?? []), edge.target])
-    neighbors.set(edge.target, [...(neighbors.get(edge.target) ?? []), edge.origin])
-  }
-
-  const rank = new Map<string, number>()
-  for (const layer of layerOrder) {
-    ;(groups.get(layer) ?? []).forEach((node, index) => rank.set(node.id, index))
-  }
-
-  const barycenter = (node: Node) => {
-    const ranked = (neighbors.get(node.id) ?? [])
-      .map(id => rank.get(id))
-      .filter((value): value is number => value !== undefined)
-    return ranked.length ? ranked.reduce((sum, value) => sum + value, 0) / ranked.length : rank.get(node.id) ?? 0
-  }
-
-  const sweep = (order: Node['basis'][]) => {
-    for (const layer of order) {
-      const group = groups.get(layer)
-      if (!group) continue
-      group.sort((a, b) => barycenter(a) - barycenter(b) || (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0))
-      group.forEach((node, index) => rank.set(node.id, index))
-    }
-  }
-  sweep(layerOrder)
-  sweep([...layerOrder].reverse())
-
-  return layerOrder.flatMap(layer => groups.get(layer) ?? [])
-})
-
 const mobileLayout = computed(() => viewportWidth.value <= 700)
 
 const layerX = computed<Record<Node['basis'], number>>(() => mobileLayout.value
   ? { user_input: 50, source: 50, inference: 50 }
   : { user_input: 18, source: 50, inference: 82 })
 
-const layerCounts = computed(() => {
-  const counts: Record<Node['basis'], number> = { user_input: 0, source: 0, inference: 0 }
-  for (const node of snapshot.value?.nodes ?? []) counts[node.basis] += 1
-  return counts
-})
+const NODE_GAP = 128
+const NODE_CENTER = 38
+const STAGE_MIN_DESKTOP = 390
+const STAGE_MIN_MOBILE = 420
+const STAGE_FLOOR = 102
+
+// Absolute y of every node, in stage pixels. Once a node is placed it keeps its
+// slot, so an incremental research pass appends below the layer instead of
+// re-centering (and moving) what the user is already reading.
+const layoutY = reactive(new Map<string, number>())
+let layoutKey = ''
+
+function layerStackTop(count: number) {
+  const min = mobileLayout.value ? STAGE_MIN_MOBILE : STAGE_MIN_DESKTOP
+  const stack = 76 + Math.max(0, count - 1) * NODE_GAP
+  return Math.max(48, (Math.max(min, stack + 96) - stack) / 2)
+}
+
+function relayout() {
+  const nodes = snapshot.value?.nodes ?? []
+  const key = `${snapshot.value?.id ?? ''}|${mobileLayout.value}`
+  if (key !== layoutKey) {
+    layoutY.clear()
+    layoutKey = key
+  }
+
+  if (mobileLayout.value) {
+    const ordered = layerOrder.flatMap(layer => nodes.filter(node => node.basis === layer))
+    const placed = ordered.filter(node => layoutY.has(node.id))
+    const top = placed.length ? 0 : layerStackTop(ordered.length)
+    let last = placed.length ? Math.max(...placed.map(node => layoutY.get(node.id)!)) : top + NODE_CENTER - NODE_GAP
+    for (const node of ordered) {
+      if (layoutY.has(node.id)) continue
+      last += NODE_GAP
+      layoutY.set(node.id, last)
+    }
+    return
+  }
+
+  for (const layer of layerOrder) {
+    const group = nodes.filter(node => node.basis === layer)
+    const placed = group.filter(node => layoutY.has(node.id))
+    const top = placed.length ? 0 : layerStackTop(group.length)
+    let last = placed.length ? Math.max(...placed.map(node => layoutY.get(node.id)!)) : top + NODE_CENTER - NODE_GAP
+    for (const node of group) {
+      if (layoutY.has(node.id)) continue
+      last += NODE_GAP
+      layoutY.set(node.id, last)
+    }
+  }
+}
+
+watch([() => snapshot.value?.id, () => snapshot.value?.nodes, mobileLayout], relayout, { immediate: true })
 
 const canvasHeight = computed(() => {
-  if (mobileLayout.value) {
-    const count = Math.max(1, snapshot.value?.nodes.length ?? 1)
-    return Math.max(420, 96 + count * 128)
+  const min = mobileLayout.value ? STAGE_MIN_MOBILE : STAGE_MIN_DESKTOP
+  let lowest = 0
+  for (const node of snapshot.value?.nodes ?? []) {
+    const y = layoutY.get(node.id)
+    if (y !== undefined) lowest = Math.max(lowest, y)
   }
-  const tallestLayer = Math.max(1, ...Object.values(layerCounts.value))
-  return Math.max(390, 96 + tallestLayer * 128)
+  return Math.max(min, Math.round(lowest + STAGE_FLOOR))
 })
 
-const graphNodes = computed(() => {
-  const nodes = orderedNodes.value
-  const layerIndexes: Record<Node['basis'], number> = { user_input: 0, source: 0, inference: 0 }
-
-  if (mobileLayout.value) {
-    const stackHeight = 76 + Math.max(0, nodes.length - 1) * 128
-    const top = (canvasHeight.value - stackHeight) / 2
-    return nodes.map((node, index) => ({
-      node,
-      position: {
-        x: 50,
-        y: ((top + index * 128 + 38) / canvasHeight.value) * 100,
-      },
-    }))
-  }
-
-  return nodes.map(node => {
-    const index = layerIndexes[node.basis]
-    layerIndexes[node.basis] += 1
-    const count = layerCounts.value[node.basis]
-    const stackHeight = 76 + (count - 1) * 128
-    const top = (canvasHeight.value - stackHeight) / 2
-    const y = top + index * 128 + 38
-    return { node, position: { x: layerX.value[node.basis], y: (y / canvasHeight.value) * 100 } }
-  })
-})
+const graphNodes = computed(() => (snapshot.value?.nodes ?? []).map(node => ({
+  node,
+  position: { x: layerX.value[node.basis], y: layoutY.get(node.id) ?? 195 },
+})))
 
 const graphEdges = computed<EdgeView[]>(() => {
   const nodes = new Map(graphNodes.value.map(item => [item.node.id, item]))
@@ -404,11 +402,10 @@ function nodeHalfSize(nodeId: string) {
 
 function edgePath({ edge, origin, target, originOffset, targetOffset }: EdgeView) {
   const width = stageSize.value.w || 800
-  const height = stageSize.value.h || 520
   const startX = (origin.x / 100) * width + originOffset.x
-  const startY = (origin.y / 100) * height + originOffset.y
+  const startY = origin.y + originOffset.y
   const endX = (target.x / 100) * width + targetOffset.x
-  const endY = (target.y / 100) * height + targetOffset.y
+  const endY = target.y + targetOffset.y
   const deltaX = endX - startX
   const deltaY = endY - startY
 
@@ -612,7 +609,94 @@ function resetViewState() {
   dialogueError.value = ''
   localDialogues.value = []
   highlightedSourceId.value = ''
+  clearDelta()
   for (const shell of shellEls.values()) gsap.set(shell, { x: 0, y: 0 })
+}
+
+// A07 fallback until `Task.result` ships: keep the previous snapshot's ids and
+// mark whatever appeared. Selection and drag offsets live outside the snapshot,
+// so an incremental update never moves the view.
+function clearDelta() {
+  window.clearTimeout(deltaTimer)
+  recentNodeIds.value = []
+  recentEdgeIds.value = []
+  recentSourceIds.value = []
+  deltaNote.value = ''
+  deltaReason.value = ''
+}
+
+function noteDelta(previous: Exploration | undefined, next: Exploration) {
+  if (!previous) return
+  const delta = diffGraph(previous, next)
+  if (!delta.changed) return
+
+  recentNodeIds.value = delta.addedNodeIds
+  recentEdgeIds.value = delta.addedEdgeIds
+  recentSourceIds.value = delta.addedSourceIds
+  const parts = [
+    delta.addedNodeIds.length ? `+${delta.addedNodeIds.length} 观点` : '',
+    delta.addedEdgeIds.length ? `+${delta.addedEdgeIds.length} 关系` : '',
+    delta.addedSourceIds.length ? `+${delta.addedSourceIds.length} 材料` : '',
+  ].filter(Boolean)
+  deltaNote.value = `本轮补查：${parts.join(' · ')}`
+  deltaReason.value = next.task?.detail
+    ?? (delta.versionJump ? `地图 v${next.graph_version - delta.versionJump} → v${next.graph_version}` : '')
+  window.clearTimeout(deltaTimer)
+  deltaTimer = window.setTimeout(clearDelta, 20000)
+}
+
+function applySnapshot(next: Exploration) {
+  noteDelta(snapshot.value, next)
+  snapshot.value = next
+}
+
+// Fixture-only demo of an incremental research pass: one new source, one new
+// evidence node, and the edge back to the research question.
+async function simulateResearch() {
+  const current = snapshot.value
+  if (!current || simBusy.value) return
+  simBusy.value = true
+  try {
+    await new Promise(resolve => window.setTimeout(resolve, 420))
+    const round = current.graph_version
+    const sourceId = `fixture:notes-demo-${round}`
+    const nodeId = `demo-evidence-${round}`
+    const question = current.nodes.find(node => node.kind === 'question') ?? current.nodes[0]
+    const next: Exploration = {
+      ...current,
+      graph_version: round + 1,
+      condition_version: current.condition_version,
+      sources: [...current.sources, {
+        id: sourceId,
+        provider: 'fixture',
+        title: '补查材料：错题复盘与提示时机',
+        author: null,
+        url: null,
+        text: '模拟补查只用于演示增量高亮：这轮会新增一条材料、一个观点，以及它指向研究问题的关系。',
+        text_scope: 'excerpt',
+      }],
+      nodes: [...current.nodes, {
+        id: nodeId,
+        kind: 'evidence',
+        text: '补查材料显示：先复盘再提示，比直接看提示更容易保留解题步骤。',
+        basis: 'source',
+        source_ids: [sourceId],
+        needs_review: false,
+      }],
+      edges: [...current.edges, {
+        id: `demo-edge-${round}`,
+        origin: nodeId,
+        target: question?.id ?? current.nodes[0]?.id ?? '',
+        kind: 'addresses',
+      }],
+      task: current.task
+        ? { ...current.task, status: 'completed', detail: '新增 1 条材料、1 个观点' }
+        : current.task,
+    }
+    applySnapshot(next)
+  } finally {
+    simBusy.value = false
+  }
 }
 
 async function load() {
@@ -650,7 +734,7 @@ async function requestSnapshot(path: string, payload?: object): Promise<Explorat
 }
 
 function adopt(data: Exploration) {
-  snapshot.value = data
+  applySnapshot(data)
   questionDraft.value = data.question
   selectedId.value = data.nodes.find(node => node.basis === 'source')?.id ?? data.nodes[0]?.id ?? ''
   researchQuery.value = data.task?.query ?? ''
@@ -667,7 +751,7 @@ watch(() => [snapshot.value?.id, snapshot.value?.task?.id, taskActive.value] as 
       try {
         const data = await requestSnapshot('/api/v1/explorations/' + encodeURIComponent(id!))
         if (!stopped && before === snapshot.value && !busy.value && !submittingConditions.value && !activeRefresh && !loading.value) {
-          snapshot.value = data
+          applySnapshot(data)
         }
       } catch {
         // Transient disconnect: retry the read without resubmitting the task.
@@ -712,7 +796,7 @@ async function submitAction(suffix: string, payload: object): Promise<boolean> {
   if (!snapshot.value || busy.value) return false
   busy.value = true
   try {
-    snapshot.value = await requestSnapshot(`/api/v1/explorations/${encodeURIComponent(snapshot.value.id)}/${suffix}`, payload)
+    applySnapshot(await requestSnapshot(`/api/v1/explorations/${encodeURIComponent(snapshot.value.id)}/${suffix}`, payload))
     return true
   } catch (cause) {
     showConditionNotice(cause instanceof Error ? cause.message : '提交失败，请重试。')
@@ -748,7 +832,7 @@ async function refreshSnapshot() {
   try {
     const data = await requestSnapshot(`/api/v1/explorations/${encodeURIComponent(current.id)}`)
     if (activeRefresh !== request || snapshot.value !== current) return
-    snapshot.value = data
+    applySnapshot(data)
     return data
   } finally {
     if (activeRefresh === request) activeRefresh = undefined
@@ -880,7 +964,7 @@ async function submitConditionsDraft() {
   conditionError.value = ''
   try {
     const adopted = await submitConditionChange(current, next)
-    snapshot.value = adopted
+    applySnapshot(adopted)
     closeConditions()
     showConditionNotice(`条件 v${adopted.condition_version} 已采用，之后的补查按新条件进行。`)
   } catch (cause) {
@@ -1094,6 +1178,13 @@ onBeforeUnmount(() => {
             <span v-for="kind in relationKinds" :key="kind" :class="`line-${kind}`"><i></i>{{ relationLabels[kind] }}</span>
           </div>
 
+          <div v-if="deltaNote" class="delta-strip" role="status" aria-live="polite">
+            <span class="delta-badge">新增</span>
+            <span>{{ deltaNote }}</span>
+            <span v-if="deltaReason" class="delta-reason">{{ deltaReason }}</span>
+            <button type="button" class="delta-dismiss" aria-label="关闭增量提示" @click="clearDelta">×</button>
+          </div>
+
           <div class="map-canvas" aria-label="可缩放、可拖动和展开的分层观点关系图">
             <div ref="stageEl" class="map-stage" :style="{ zoom, height: `${canvasHeight}px` }" @click.self="selectedId = ''">
               <svg class="relations" :viewBox="`0 0 ${stageSize.w} ${stageSize.h}`" preserveAspectRatio="none" aria-hidden="true">
@@ -1118,7 +1209,7 @@ onBeforeUnmount(() => {
                   :key="item.edge.id"
                   :d="edgePath(item)"
                   :marker-end="`url(#relation-arrow-${item.edge.kind})`"
-                  :class="['relation-line', `relation-${item.edge.kind}`, { active: item.edge.origin === selectedId || item.edge.target === selectedId }]"
+                  :class="['relation-line', `relation-${item.edge.kind}`, { active: item.edge.origin === selectedId || item.edge.target === selectedId, 'is-new': recentEdgeSet.has(item.edge.id) }]"
                 />
               </svg>
 
@@ -1127,8 +1218,8 @@ onBeforeUnmount(() => {
                 :key="node.id"
                 :ref="element => setShellEl(node.id, element)"
                 class="node-shell"
-                :class="{ selected: selectedId === node.id, expanded: expandedId === node.id }"
-                :style="{ left: `${position.x}%`, top: `${position.y}%` }"
+                :class="{ selected: selectedId === node.id, expanded: expandedId === node.id, 'is-new': recentNodeSet.has(node.id) }"
+                :style="{ left: `${position.x}%`, top: `${position.y}px` }"
               >
                 <button
                   type="button"
@@ -1145,6 +1236,7 @@ onBeforeUnmount(() => {
                     <span class="node-text">{{ node.text }}</span>
                   </span>
                 </button>
+                <span v-if="recentNodeSet.has(node.id)" class="node-new" aria-hidden="true">新</span>
 
                 <button
                   v-if="hiddenCount(node.id)"
@@ -1206,7 +1298,7 @@ onBeforeUnmount(() => {
               :key="source.id"
               :source="source"
               :index="index"
-              :class="{ 'is-highlighted': highlightedSourceId === source.id }"
+              :class="{ 'is-highlighted': highlightedSourceId === source.id, 'is-new': recentSourceSet.has(source.id) }"
               @copy="copySourceLink"
             />
 
@@ -1300,6 +1392,10 @@ onBeforeUnmount(() => {
             <strong>研究任务</strong>
             <span class="task-query">{{ snapshot.task?.query ?? '暂无进行中的研究' }}</span>
           </div>
+          <button v-if="fixture" class="sim-research" type="button" :disabled="simBusy || busy" @click="simulateResearch">
+            {{ simBusy ? '模拟补查中…' : '离线模拟一次补查' }}
+          </button>
+          <p v-if="fixture" class="sim-note">演示增量高亮，不调用真实检索。</p>
           <form v-if="!fixture" class="conversation-form" @submit.prevent="researchAction">
             <input v-model="researchQuery" aria-label="补查问题" placeholder="输入要补查的问题" :disabled="busy || taskActive">
             <button type="submit" :disabled="busy || (!taskActive && !researchQuery.trim())">{{ taskActive ? '停止补查' : '开始补查' }}</button>
@@ -2664,5 +2760,51 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
     border-top: 1px solid #2a3531;
     background: var(--surface);
   }
+}
+/* A07: incremental updates. The server delta is not available yet, so ids are
+   compared on the client; highlights clear on their own and never move a card. */
+.delta-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 2px 0 10px;
+  padding: 7px 10px;
+  border: 1px solid #d1ff45;
+  background: #d1ff4514;
+  color: #e9e8de;
+  font-size: 12px;
+}
+.delta-badge { padding: 1px 6px; background: #d1ff45; color: #101313; font-weight: 700; letter-spacing: 0.08em; }
+.delta-reason { color: #9aa8a0; }
+.delta-reason::before { content: '·'; margin-right: 6px; }
+.delta-dismiss { margin-left: auto; padding: 0 4px; border: 0; background: none; color: #9aa8a0; font-size: 15px; line-height: 1; cursor: pointer; }
+.delta-dismiss:hover { color: #e9e8de; }
+
+.node-shell.is-new .map-node { outline: 2px solid #d1ff45; outline-offset: 3px; animation: deposit-pulse 1.4s ease-out 1; }
+.node-new { position: absolute; top: 5px; right: 30px; z-index: 4; padding: 1px 5px; background: #d1ff45; color: #101313; font-size: 10px; font-weight: 700; letter-spacing: 0.1em; pointer-events: none; }
+.relation-line.is-new { stroke-width: 3.2; filter: drop-shadow(0 0 3px currentColor); animation: edge-pulse 1.6s ease-out 1; }
+.source-card.is-new { border-left-color: #d1ff45; box-shadow: inset 3px 0 0 #d1ff45; }
+
+.sim-research { align-self: flex-start; margin: 6px 0 2px; padding: 5px 10px; border: 1px dashed #55635d; background: transparent; color: #cfd8d0; font: inherit; font-size: 12px; cursor: pointer; }
+.sim-research:hover:not(:disabled) { border-color: #d1ff45; color: #d1ff45; }
+.sim-research:disabled { opacity: 0.55; cursor: progress; }
+.sim-note { margin: 0 0 4px; color: #7f8c85; font-size: 11px; }
+
+@keyframes deposit-pulse {
+  0% { outline-color: #d1ff4500; }
+  30% { outline-color: #d1ff45; }
+  100% { outline-color: #d1ff45; }
+}
+
+@keyframes edge-pulse {
+  0% { opacity: 0.2; }
+  40% { opacity: 1; }
+  100% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node-shell.is-new .map-node,
+  .relation-line.is-new { animation: none; }
 }
 </style>
