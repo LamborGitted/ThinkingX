@@ -5,9 +5,11 @@ import { Draggable } from 'gsap/Draggable'
 import { InertiaPlugin } from 'gsap/InertiaPlugin'
 import type { components } from './api.generated'
 import SourceCard from './components/SourceCard.vue'
+import NextStepCard from './components/NextStepCard.vue'
 import { ConditionConflictError, ConditionRequestError, submitConditions as submitConditionChange } from './condition-service'
 import { ask as askDialogue, DialogueConflictError, DialogueUnavailableError } from './dialogue-service'
 import { diffGraph } from './map/diff'
+import { buildNextStepCards, type CardAction, type NextStepCard as NextStepCardData } from './next-steps'
 
 gsap.registerPlugin(Draggable, InertiaPlugin)
 
@@ -657,6 +659,7 @@ function resetViewState() {
   stopConfirmOpen.value = false
   taskResult.value = null
   taskStartedAt.value = null
+  dismissedNextSteps.value = []
   for (const shell of shellEls.values()) gsap.set(shell, { x: 0, y: 0 })
 }
 
@@ -694,6 +697,42 @@ watch(() => snapshot.value?.task?.status, (status, previous) => {
   }
   if (status === 'failed' || status === 'cancelled') taskResult.value = null
 }, { immediate: true })
+
+// A08: three kinds of suggestion cards. The data source is a local sample until
+// B08 defines the card payload; the card component and action protocol are meant
+// to stay unchanged when the real fields arrive.
+const dismissedNextSteps = ref<string[]>([])
+const nextStepCards = computed<NextStepCardData[]>(() => {
+  if (!snapshot.value) return []
+  return buildNextStepCards({
+    snapshot: snapshot.value,
+    selected: selected.value ?? null,
+    delta: lastDelta.value,
+  }).filter(card => !dismissedNextSteps.value.includes(card.id))
+})
+
+function dismissNextStep(id: string) {
+  dismissedNextSteps.value = [...dismissedNextSteps.value, id]
+}
+
+function useCardAction(card: NextStepCardData, action: CardAction) {
+  if (action.kind === 'ask') {
+    dialogueDraft.value = card.ask ?? card.title
+    nextTick(() => {
+      const input = document.querySelector<HTMLInputElement>('.dialogue-form input')
+      input?.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+      input?.focus()
+    })
+    return
+  }
+  if (action.kind === 'conditions') {
+    openConditions()
+    return
+  }
+  researchQuery.value = card.query ?? snapshot.value?.question ?? ''
+  nextTick(() => document.querySelector<HTMLInputElement>('[aria-label="补查问题"]')?.focus())
+}
+
 
 const taskFailure = computed(() => {
   const task = snapshot.value?.task
@@ -1685,6 +1724,22 @@ onBeforeUnmount(() => {
           <h2>选择一个观点</h2>
           <p>查看它的来源、作者和原文摘录。</p>
         </aside>
+      </section>
+
+      <section v-if="snapshot && nextStepCards.length" class="next-steps" aria-labelledby="next-steps-title">
+        <div class="next-steps-heading">
+          <h2 id="next-steps-title">下一步</h2>
+          <span>来自当前地图的 {{ nextStepCards.length }} 条建议 · 样例卡片，等 B08 接口替换</span>
+        </div>
+        <div class="next-steps-rail">
+          <NextStepCard
+            v-for="card in nextStepCards"
+            :key="card.id"
+            :card="card"
+            @action="useCardAction"
+            @dismiss="dismissNextStep"
+          />
+        </div>
       </section>
 
       <section class="bottom-rail" aria-label="对话与研究任务">
@@ -3259,4 +3314,30 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
   .question-form { align-items: stretch; }
   .question-form input { width: 100%; font-size: 20px; }
   .question-form button { align-self: flex-start; }
-}</style>
+}
+.next-steps { margin-top: 14px; padding: 14px 18px 16px; border: 1px solid #2a3531; background: var(--surface); }
+.next-steps-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.next-steps-heading h2 { margin: 0; font-size: 15px; }
+.next-steps-heading span { color: #6f7a72; font-size: 11px; }
+.next-steps-rail { display: flex; flex-wrap: wrap; gap: 10px; }
+.next-card { display: flex; flex: 1 1 280px; max-width: 420px; flex-direction: column; gap: 7px; padding: 12px 14px; border: 1px solid #2f3b36; border-left: 2px solid #3d4a45; background: #151a18; }
+.next-card-follow-up { border-left-color: #6ed4bc; }
+.next-card-condition { border-left-color: #e3c46a; }
+.next-card-discovery { border-left-color: #d1ff45; }
+.next-card-head { display: flex; align-items: center; justify-content: space-between; }
+.next-card-eyebrow { color: #7c877f; font-family: 'DM Mono', monospace; font-size: 10.5px; letter-spacing: .1em; }
+.next-card-dismiss { border: 0; background: transparent; color: #6b756e; font-size: 14px; line-height: 1; cursor: pointer; }
+.next-card-dismiss:hover { color: #e9e8de; }
+.next-card-title { margin: 0; font-size: 13.5px; line-height: 1.45; }
+.next-card-body { margin: 0; color: #929b94; font-size: 12px; line-height: 1.65; }
+.next-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 4px; }
+.next-card-action { padding: 5px 10px; border: 1px solid #3d4a45; border-radius: 3px; background: transparent; color: #e9e8de; font: inherit; font-size: 12px; cursor: pointer; }
+.next-card-action:hover { border-color: #d1ff45; color: #d1ff45; }
+.next-card-action-conditions { border-color: #4a4430; color: #e3c46a; }
+.next-card-action-conditions:hover { border-color: #e3c46a; color: #e3c46a; }
+@media (max-width: 700px) {
+  .next-steps { margin: 12px 0 0; padding: 12px 14px 14px; }
+  .next-steps-rail { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .next-steps-heading span { display: none; }
+}
+</style>
