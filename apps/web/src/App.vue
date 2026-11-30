@@ -9,6 +9,16 @@ import NextStepCard from './components/NextStepCard.vue'
 import { ConditionConflictError, ConditionRequestError, submitConditions as submitConditionChange } from './condition-service'
 import { ask as askDialogue, DialogueConflictError, DialogueUnavailableError } from './dialogue-service'
 import { diffGraph } from './map/diff'
+import {
+  canvasHeightFor,
+  edgePath as buildEdgePath,
+  hiddenCountFor,
+  hiddenNodes,
+  layerXFor,
+  mobileSlots,
+  placeDesktop,
+  spreadFans,
+} from './map/layout'
 import { buildNextStepCards, type CardAction, type NextStepCard as NextStepCardData } from './next-steps'
 
 gsap.registerPlugin(Draggable, InertiaPlugin)
@@ -38,6 +48,13 @@ interface EdgeView {
 
 const snapshot = ref<Exploration>()
 const selectedId = ref('')
+const activeEdgeId = ref('')
+const activeEdge = computed(() => snapshot.value?.edges.find(edge => edge.id === activeEdgeId.value) ?? null)
+const activeEdgeNodeIds = computed(() => new Set(activeEdge.value ? [activeEdge.value.origin, activeEdge.value.target] : []))
+
+function selectEdge(id: string) {
+  activeEdgeId.value = activeEdgeId.value === id ? '' : id
+}
 const expandedId = ref('')
 const locationPath = location.pathname
 const fixture = import.meta.env.MODE === 'fixture'
@@ -222,27 +239,12 @@ const layerOrder: Node['basis'][] = ['user_input', 'source', 'inference']
 
 const mobileLayout = computed(() => viewportWidth.value <= 700)
 
-const layerX = computed<Record<Node['basis'], number>>(() => mobileLayout.value
-  ? { user_input: 50, source: 50, inference: 50 }
-  : { user_input: 18, source: 50, inference: 82 })
+const layerX = computed(() => layerXFor(mobileLayout.value))
 
-const NODE_GAP = 112
-const NODE_CENTER = 38
-const STAGE_MIN_DESKTOP = 390
-const STAGE_MIN_MOBILE = 420
-const STAGE_FLOOR = 102
-
-// Absolute y of every node, in stage pixels. Once a node is placed it keeps its
-// slot, so an incremental research pass appends below the layer instead of
-// re-centering (and moving) what the user is already reading.
+// Absolute y of every node, in stage pixels. Desktop keeps frozen slots, mobile
+// re-flows into one column; both rules live in src/map/layout.ts with unit tests.
 const layoutY = reactive(new Map<string, number>())
 let layoutKey = ''
-
-function layerStackTop(count: number) {
-  const min = mobileLayout.value ? STAGE_MIN_MOBILE : STAGE_MIN_DESKTOP
-  const stack = 76 + Math.max(0, count - 1) * NODE_GAP
-  return Math.max(48, (Math.max(min, stack + 96) - stack) / 2)
-}
 
 function relayout() {
   const nodes = snapshot.value?.nodes ?? []
@@ -252,44 +254,18 @@ function relayout() {
     layoutKey = key
   }
 
-  if (mobileLayout.value) {
-    // Single column: re-flow on every change so the column always reads
-    // question → sources → inferences. Desktop keeps frozen slots.
-    layoutY.clear()
-    let index = 0
-    for (const layer of layerOrder) {
-      for (const node of nodes.filter(item => item.basis === layer)) {
-        layoutY.set(node.id, 48 + NODE_CENTER + index * NODE_GAP)
-        index += 1
-      }
-    }
-    return
-  }
-
-  for (const layer of layerOrder) {
-    const group = nodes.filter(node => node.basis === layer)
-    const placed = group.filter(node => layoutY.has(node.id))
-    const top = placed.length ? 0 : layerStackTop(group.length)
-    let last = placed.length ? Math.max(...placed.map(node => layoutY.get(node.id)!)) : top + NODE_CENTER - NODE_GAP
-    for (const node of group) {
-      if (layoutY.has(node.id)) continue
-      last += NODE_GAP
-      layoutY.set(node.id, last)
-    }
-  }
+  const next = mobileLayout.value
+    ? mobileSlots(nodes)
+    : placeDesktop(nodes, layoutY, mobileLayout.value)
+  layoutY.clear()
+  for (const [id, y] of next) layoutY.set(id, y)
 }
 
 watch([() => snapshot.value?.id, () => snapshot.value?.nodes, mobileLayout], relayout, { immediate: true })
 
-const canvasHeight = computed(() => {
-  const min = mobileLayout.value ? STAGE_MIN_MOBILE : STAGE_MIN_DESKTOP
-  let lowest = 0
-  for (const node of snapshot.value?.nodes ?? []) {
-    const y = layoutY.get(node.id)
-    if (y !== undefined) lowest = Math.max(lowest, y)
-  }
-  return Math.max(min, Math.round(lowest + STAGE_FLOOR))
-})
+const canvasHeight = computed(() =>
+  canvasHeightFor(snapshot.value?.nodes ?? [], layoutY, mobileLayout.value)
+)
 
 const graphNodes = computed(() => (snapshot.value?.nodes ?? []).map(node => ({
   node,
@@ -315,67 +291,10 @@ const graphEdges = computed<EdgeView[]>(() => {
     }]
   })
 
-  // Edges sharing a card would overlap into one thick trunk. Spread their
-  // exit and entry points along that card's edge, ordered by the other end so
-  // lines do not cross each other on the way out.
-  const spread = (list: EdgeView[], other: (view: EdgeView) => Point, apply: (view: EdgeView, value: number) => void) => {
-    if (list.length < 2) return
-    const step = Math.min(22, 56 / list.length)
-    const order = [...list].sort((a, b) => other(a).y - other(b).y || other(a).x - other(b).x)
-    order.forEach((view, index) => apply(view, (index - (order.length - 1) / 2) * step))
-  }
-
-  const byOrigin = new Map<string, EdgeView[]>()
-  const byTarget = new Map<string, EdgeView[]>()
-  for (const view of views) {
-    for (const [map, key] of [[byOrigin, view.edge.origin], [byTarget, view.edge.target]] as const) {
-      const list = map.get(key)
-      if (list) list.push(view)
-      else map.set(key, [view])
-    }
-  }
-  for (const list of byOrigin.values()) spread(list, view => view.target, (view, value) => { view.fan = value })
-  for (const list of byTarget.values()) spread(list, view => view.origin, (view, value) => { view.targetFan = value })
-  return views
+  return spreadFans(views)
 })
 
-const descendants = (nodeId: string, visited = new Set<string>()): string[] => {
-  if (visited.has(nodeId)) return []
-  visited.add(nodeId)
-  const children = (snapshot.value?.edges ?? [])
-    .filter(edge => edge.target === nodeId)
-    .map(edge => edge.origin)
-    .filter(childId => !visited.has(childId))
-  return children.flatMap(childId => [childId, ...descendants(childId, visited)])
-}
-
-const hiddenNodeIds = computed(() => {
-  const edges = snapshot.value?.edges ?? []
-  const collapsed = collapsedIds.value
-  if (!collapsed.size) return new Set<string>()
-
-  const hidden = new Set<string>()
-  for (const nodeId of collapsed) {
-    for (const childId of descendants(nodeId)) hidden.add(childId)
-  }
-
-  // A branch stays visible when it also supports a node outside the folded branch.
-  let changed = true
-  while (changed) {
-    changed = false
-    for (const nodeId of hidden) {
-      const rescued = edges.some(edge =>
-        edge.origin === nodeId && !hidden.has(edge.target) && !collapsed.has(edge.target),
-      )
-      if (rescued) {
-        hidden.delete(nodeId)
-        changed = true
-      }
-    }
-  }
-
-  return hidden
-})
+const hiddenNodeIds = computed(() => hiddenNodes(snapshot.value?.edges ?? [], collapsedIds.value))
 
 const visibleGraphNodes = computed(() => graphNodes.value.filter(item => !hiddenNodeIds.value.has(item.node.id)))
 const visibleNodeIds = computed(() => new Set(visibleGraphNodes.value.map(item => item.node.id)))
@@ -411,8 +330,7 @@ const focusRelations = computed(() => {
 })
 
 function hiddenCount(nodeId: string) {
-  const hidden = hiddenNodeIds.value
-  return descendants(nodeId).filter(childId => hidden.has(childId)).length
+  return hiddenCountFor(nodeId, snapshot.value?.edges ?? [], hiddenNodeIds.value)
 }
 
 function toggleBranch(nodeId: string) {
@@ -438,41 +356,12 @@ function nodeHalfSize(nodeId: string) {
 }
 
 function edgePath({ edge, origin, target, originOffset, targetOffset, fan, targetFan }: EdgeView) {
-  const width = stageSize.value.w || 800
-  const startX = (origin.x / 100) * width + originOffset.x
-  const startY = origin.y + originOffset.y
-  const endX = (target.x / 100) * width + targetOffset.x
-  const endY = target.y + targetOffset.y
-  const deltaX = endX - startX
-  const deltaY = endY - startY
-
-  if (Math.abs(deltaX) < 1 && Math.abs(deltaY) < 1) return ''
-
-  const from = nodeHalfSize(edge.origin)
-  const to = nodeHalfSize(edge.target)
-
-  // Route through the vertical corridor between columns instead of sweeping
-  // across a neighbouring card: leave from the card's side, run down the gap,
-  // and enter the target's side. Collinear control points keep same-row edges
-  // straight.
-  const gapX = Math.abs(deltaX) - (from.w + to.w + 6)
-  if (gapX > 0) {
-    const direction = Math.sign(deltaX)
-    const fromX = startX + direction * (from.w + 3)
-    const toX = endX - direction * (to.w + 3)
-    const midX = (fromX + toX) / 2 + (fan + targetFan) / 2
-    const exitY = startY + fan
-    const entryY = endY + targetFan
-    return `M ${round(fromX)} ${round(exitY)} C ${round(midX)} ${round(exitY)}, ${round(midX)} ${round(entryY)}, ${round(toX)} ${round(entryY)}`
-  }
-
-  const direction = Math.sign(deltaY)
-  const fromY = startY + direction * (from.h + 3)
-  const toY = endY - direction * (to.h + 3)
-  const controlY = (fromY + toY) / 2
-  const exitX = startX + fan
-  const entryX = endX + targetFan
-  return `M ${round(exitX)} ${round(fromY)} C ${round(exitX)} ${round(controlY)}, ${round(entryX)} ${round(controlY)}, ${round(entryX)} ${round(toY)}`
+  return buildEdgePath(
+    { edge, origin, target, originOffset, targetOffset, fan, targetFan },
+    stageSize.value.w || 800,
+    nodeHalfSize(edge.origin),
+    nodeHalfSize(edge.target),
+  )
 }
 
 function updateStageSize() {
@@ -1567,6 +1456,19 @@ onBeforeUnmount(() => {
                   :marker-end="`url(#relation-arrow-${item.edge.kind})`"
                   :class="['relation-line', `relation-${item.edge.kind}`, { active: item.edge.origin === selectedId || item.edge.target === selectedId, 'is-new': recentEdgeSet.has(item.edge.id) }]"
                 />
+                <path
+                  v-for="item in visibleGraphEdges"
+                  :key="`hit-${item.edge.id}`"
+                  :d="edgePath(item)"
+                  class="relation-hit"
+                  :class="{ active: activeEdgeId === item.edge.id }"
+                  tabindex="0"
+                  role="button"
+                  :aria-label="`关系：${relationLabels[item.edge.kind]}，${nodeById.get(item.edge.origin)?.text ?? ''} → ${nodeById.get(item.edge.target)?.text ?? ''}`"
+                  @click.stop="selectEdge(item.edge.id)"
+                  @keydown.enter.prevent="selectEdge(item.edge.id)"
+                  @keydown.space.prevent="selectEdge(item.edge.id)"
+                />
               </svg>
 
               <div
@@ -1574,7 +1476,7 @@ onBeforeUnmount(() => {
                 :key="node.id"
                 :ref="element => setShellEl(node.id, element)"
                 class="node-shell"
-                :class="{ selected: selectedId === node.id, expanded: expandedId === node.id, 'is-new': recentNodeSet.has(node.id) }"
+                :class="{ selected: selectedId === node.id, expanded: expandedId === node.id, 'is-new': recentNodeSet.has(node.id), 'is-edge-active': activeEdgeNodeIds.has(node.id) }"
                 :style="{ left: `${position.x}%`, top: `${position.y}px` }"
               >
                 <button
@@ -1616,7 +1518,11 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <footer class="map-caption">
-            <span><i class="facet-caption"><b></b><b></b><b></b></i>观点、来源与推断分层呈现</span>
+            <span v-if="activeEdge" class="edge-caption">
+              <i class="facet-caption"><b></b><b></b><b></b></i>
+              关系：{{ relationLabels[activeEdge.kind] }} · {{ nodeById.get(activeEdge.origin)?.text ?? '' }} → {{ nodeById.get(activeEdge.target)?.text ?? '' }}
+            </span>
+            <span v-else><i class="facet-caption"><b></b><b></b><b></b></i>观点、来源与推断分层呈现</span>
             <span>{{ fixture ? '样例数据 · 非真实检索结果' : '知乎搜索 · ' + snapshot.sources.length + ' 条材料' }}</span>
           </footer>
         </section>
@@ -3340,4 +3246,9 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
   .next-steps-rail { display: grid; grid-template-columns: minmax(0, 1fr); }
   .next-steps-heading span { display: none; }
 }
+.relation-hit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }
+.relation-hit:focus-visible { stroke: rgba(209, 255, 69, .28); outline: none; }
+.relation-hit.active { stroke: rgba(209, 255, 69, .16); }
+.node-shell.is-edge-active .map-node { box-shadow: 0 0 0 2px #d1ff45; }
+.edge-caption { color: #d1ff45; }
 </style>

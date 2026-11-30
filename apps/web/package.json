@@ -9,6 +9,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "contracts": "openapi-typescript ../../contracts/openapi.json -o src/api.generated.ts",
     "test": "playwright test",
+    "test:unit": "vitest run",
     "test:acceptance": "playwright test -c playwright.acceptance.config.ts"
   },
   "dependencies": {
@@ -21,6 +22,7 @@
     "openapi-typescript": "^7.8.0",
     "typescript": "~5.9.0",
     "vite": "^7.0.0",
+    "vitest": "^4.1.12",
     "vue-tsc": "^3.0.0"
   }
 }
