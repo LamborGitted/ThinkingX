@@ -49,6 +49,14 @@ test('condition dialog keeps Tab inside and returns focus to its trigger', async
   const first = focusables.nth(0)
   const last = focusables.nth(count - 1)
 
+  await expect(sheet).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(last).toBeFocused()
+
+  await sheet.focus()
+  await page.keyboard.press('Tab')
+  await expect(first).toBeFocused()
+
   await last.focus()
   await page.keyboard.press('Tab')
   await expect(first).toBeFocused()
@@ -72,10 +80,52 @@ test('expanded node dialog keeps Tab inside', async ({ page }) => {
   const first = focusables.nth(0)
   const last = focusables.nth(count - 1)
 
+  await expect(card).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(last).toBeFocused()
+
+  await card.focus()
+  await page.keyboard.press('Tab')
+  await expect(first).toBeFocused()
+
   await last.focus()
   await page.keyboard.press('Tab')
   await expect(first).toBeFocused()
 
   await page.keyboard.press('Escape')
   await expect(page.locator('.node-focus-card')).toHaveCount(0)
+})
+
+test('condition dialog retains focus while submission disables all controls', async ({ page }) => {
+  let finishRequest = () => {}
+  const pending = new Promise<void>(resolve => { finishRequest = resolve })
+  await page.route('**/api/v1/explorations/a11y-demo/conditions', async route => {
+    await pending
+    await route.fulfill({ status: 503, json: { detail: '暂时不可用，请重试。' } })
+  })
+  await openSnapshot(page)
+  const trigger = page.locator('.condition-version')
+  await trigger.click()
+  const sheet = page.locator('.condition-sheet')
+  await sheet.locator('input').first().fill('考前复习')
+  await sheet.locator('.condition-submit').click()
+
+  try {
+    await expect(sheet.locator('.condition-submit')).toBeDisabled()
+    await expect(sheet.locator('button:enabled, input:enabled')).toHaveCount(0)
+    await page.keyboard.press('Tab')
+    await expect(sheet).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(sheet).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeVisible()
+  } finally {
+    finishRequest()
+  }
+
+  await expect(sheet.locator('.condition-error')).toContainText('暂时不可用')
+  await page.keyboard.press('Tab')
+  await expect(sheet.locator('.condition-close')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
 })

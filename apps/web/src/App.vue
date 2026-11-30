@@ -1204,15 +1204,20 @@ function trapTabIn(event: KeyboardEvent, root: HTMLElement | undefined) {
   const items = Array.from(root.querySelectorAll<HTMLElement>(
     'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
   )).filter(el => el.offsetWidth > 0 || el.offsetHeight > 0)
-  if (!items.length) return
+  if (!items.length) {
+    event.preventDefault()
+    root.focus({ preventScroll: true })
+    return
+  }
   const first = items[0]
   const last = items[items.length - 1]
   const active = document.activeElement as HTMLElement | null
-  const inside = active ? root.contains(active) : false
-  if (event.shiftKey && (!inside || active === first)) {
+  // Opening a dialog focuses its container; disabled controls can also retain focus.
+  const onItem = active ? items.includes(active) : false
+  if (event.shiftKey && (!onItem || active === first)) {
     event.preventDefault()
     last.focus()
-  } else if (!event.shiftKey && (!inside || active === last)) {
+  } else if (!event.shiftKey && (!onItem || active === last)) {
     event.preventDefault()
     first.focus()
   }
