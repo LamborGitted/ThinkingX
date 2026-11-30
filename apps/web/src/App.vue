@@ -44,6 +44,12 @@ const researchQuery = ref('')
 const taskActive = computed(() => ['queued', 'running'].includes(snapshot.value?.task?.status ?? ''))
 const loading = ref(true)
 const error = ref('')
+const errorKind = ref<'' | 'not-found' | 'server' | 'offline' | 'bad-response'>('')
+const retryingIn = ref(0)
+const offline = ref(!navigator.onLine)
+const syncNotice = ref('')
+const lastSyncedAt = ref<Date>()
+const leaveConfirm = ref(false)
 const questionDraft = ref('')
 const questionNotice = ref('')
 const conditionSheetOpen = ref(false)
@@ -62,6 +68,7 @@ const dialogueError = ref('')
 const localDialogues = ref<DialogueTurn[]>([])
 const highlightedSourceId = ref('')
 const detailScrollEl = ref<HTMLElement>()
+const dialogueFooterEl = ref<HTMLElement>()
 const recentNodeIds = ref<string[]>([])
 const recentEdgeIds = ref<string[]>([])
 const recentSourceIds = ref<string[]>([])
@@ -821,19 +828,103 @@ async function simulateResearch() {
   }
 }
 
-async function load() {
-  loading.value = true
+class LoadError extends Error {
+  kind: 'offline' | 'not-found' | 'server' | 'bad-response'
+  status?: number
+  constructor(kind: LoadError['kind'], message: string, status?: number) {
+    super(message)
+    this.name = 'LoadError'
+    this.kind = kind
+    this.status = status
+  }
+}
+
+// Reading an exploration is the one place that decides between "still loading",
+// "gone", "server trouble" and "network gone". Retries back off, and a refresh
+// that fails keeps the map that is already on screen.
+let retryAttempt = 0
+let retryTimer: number | undefined
+let retryCountdown: number | undefined
+let pollFailures = 0
+
+function clearRetryCountdown() {
+  window.clearTimeout(retryTimer)
+  window.clearInterval(retryCountdown)
+  retryTimer = undefined
+  retryCountdown = undefined
+  retryingIn.value = 0
+}
+
+function scheduleRetry() {
+  clearRetryCountdown()
+  retryAttempt = Math.min(retryAttempt + 1, 5)
+  const delay = Math.min(30, 2 ** retryAttempt)
+  retryingIn.value = delay
+  retryCountdown = window.setInterval(() => {
+    retryingIn.value = Math.max(1, retryingIn.value - 1)
+  }, 1000)
+  retryTimer = window.setTimeout(() => {
+    clearRetryCountdown()
+    void load({ background: Boolean(snapshot.value) })
+  }, delay * 1000)
+}
+
+function handleOffline() {
+  offline.value = true
+  syncNotice.value = '网络已断开，恢复后会自动重新载入。'
+}
+
+function handleOnline() {
+  offline.value = false
+  syncNotice.value = ''
+  if (error.value && errorKind.value !== 'not-found') {
+    void load({ background: Boolean(snapshot.value) })
+  } else if (snapshot.value) {
+    // Recover silently: a refresh that failed while offline left the map on screen.
+    void load({ background: true })
+  }
+}
+
+function onLeaveClick(event: MouseEvent) {
+  if (!taskActive.value) return
+  event.preventDefault()
+  leaveConfirm.value = true
+}
+
+async function load(options: { background?: boolean } = {}) {
+  const background = options.background === true && Boolean(snapshot.value)
+  if (!background) {
+    loading.value = true
+    resetViewState()
+  }
   error.value = ''
+  errorKind.value = ''
   questionNotice.value = ''
-  resetViewState()
+  clearRetryCountdown()
 
   try {
     const id = new URL(location.href).searchParams.get('exploration')
     if (!fixture && !id) return
     const data = await requestSnapshot(fixture ? '/exploration.json' : '/api/v1/explorations/' + encodeURIComponent(id!))
     adopt(data)
+    retryAttempt = 0
+    pollFailures = 0
+    syncNotice.value = ''
+    lastSyncedAt.value = new Date()
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '无法读取探索。'
+    const kind = cause instanceof LoadError ? cause.kind : 'server'
+    const message = cause instanceof Error ? cause.message : '无法读取探索。'
+    if (background) {
+      pollFailures += 1
+      syncNotice.value = kind === 'offline'
+        ? '网络中断，地图暂停同步；恢复后会自动重新载入。'
+        : `刷新失败：${message}`
+      if (kind !== 'not-found') scheduleRetry()
+    } else {
+      error.value = message
+      errorKind.value = kind
+      if (kind !== 'not-found') scheduleRetry()
+    }
   } finally {
     loading.value = false
   }
@@ -845,14 +936,29 @@ async function load() {
 }
 
 async function requestSnapshot(path: string, payload?: object): Promise<Exploration> {
-  const response = await fetch(path, payload ? {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-  } : {})
+  let response: Response
+  try {
+    response = await fetch(path, payload ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    } : {})
+  } catch {
+    throw new LoadError('offline', '网络连接中断，请检查网络后重试。')
+  }
   if (!response.ok) {
     const detail = (await response.json().catch(() => ({}))).detail
-    throw new Error(typeof detail === 'string' ? detail : `请求失败（HTTP ${response.status}）`)
+    const fallback = response.status === 404
+      ? '没有找到这次探索，链接可能已失效。'
+      : response.status >= 500
+        ? `服务暂时不可用（HTTP ${response.status}）。`
+        : `请求失败（HTTP ${response.status}）。`
+    const kind = response.status === 404 ? 'not-found' : 'server'
+    throw new LoadError(kind, typeof detail === 'string' ? detail : fallback, response.status)
   }
-  return response.json()
+  try {
+    return await response.json()
+  } catch {
+    throw new LoadError('bad-response', '服务返回的数据无法读取，请稍后重试。')
+  }
 }
 
 function adopt(data: Exploration) {
@@ -874,9 +980,14 @@ watch(() => [snapshot.value?.id, snapshot.value?.task?.id, taskActive.value] as 
         const data = await requestSnapshot('/api/v1/explorations/' + encodeURIComponent(id!))
         if (!stopped && before === snapshot.value && !busy.value && !submittingConditions.value && !activeRefresh && !loading.value) {
           applySnapshot(data)
+          pollFailures = 0
+          syncNotice.value = ''
+          lastSyncedAt.value = new Date()
         }
       } catch {
         // Transient disconnect: retry the read without resubmitting the task.
+        pollFailures += 1
+        if (pollFailures >= 2) syncNotice.value = '同步暂停，正在重试…'
       }
     }
     if (!stopped) timer = window.setTimeout(poll, 2000)
@@ -1024,9 +1135,14 @@ async function askSelectedNode() {
 
 function revealLatestTurn() {
   void nextTick(() => {
+    const behavior = prefersReducedMotion() ? 'auto' : 'smooth'
     const el = detailScrollEl.value
-    if (!el) return
-    el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+    if (el && el.scrollHeight > el.clientHeight + 1) {
+      el.scrollTo({ top: el.scrollHeight, behavior })
+      return
+    }
+    // 窄屏没有内部滚动区，把固定底栏带回视口，避免回答把输入框顶到折叠线以下。
+    dialogueFooterEl.value?.scrollIntoView({ block: 'nearest' })
   })
 }
 
@@ -1186,6 +1302,8 @@ onMounted(() => {
   void load()
   window.addEventListener('resize', updateViewportWidth)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('online', handleOnline)
+  window.addEventListener('offline', handleOffline)
   watch(stageEl, element => {
     stageObserver?.disconnect()
     stageObserver = undefined
@@ -1199,6 +1317,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateViewportWidth)
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('online', handleOnline)
+  window.removeEventListener('offline', handleOffline)
+  clearRetryCountdown()
   stageObserver?.disconnect()
   for (const draggable of draggables) draggable.kill()
   draggables = []
@@ -1231,19 +1352,51 @@ onBeforeUnmount(() => {
         <span class="context-separator">/</span>
         <span>{{ fixture ? '离线样例' : '知乎研究' }}</span>
       </div>
-      <button class="quiet-button" type="button" v-if="snapshot" :disabled="loading || busy || submittingConditions" @click="load">重新载入</button>
+      <button class="quiet-button" type="button" v-if="snapshot" :disabled="loading || busy || submittingConditions" @click="load()">重新载入</button>
     </header>
 
-    <section v-if="loading" class="state-screen" aria-live="polite">
+    <div v-if="!loading && (syncNotice || offline)" class="connection-banner" role="status" aria-live="polite">
+      <span class="connection-dot" :class="{ 'is-offline': offline }" aria-hidden="true"></span>
+      <span class="connection-text">{{ syncNotice || '网络已断开，恢复后会自动重新载入。' }}</span>
+      <span v-if="lastSyncedAt" class="connection-time">上次同步 {{ lastSyncedAt.toLocaleTimeString('zh-CN', { hour12: false }) }}</span>
+      <button v-if="retryingIn > 0" type="button" class="banner-action" @click="load()">立即重试（{{ retryingIn }}s）</button>
+      <button v-else type="button" class="banner-action" @click="load()">重新载入</button>
+    </div>
+
+    <div v-if="leaveConfirm" class="leave-confirm" role="alertdialog" aria-labelledby="leave-confirm-text">
+      <p id="leave-confirm-text">补查还在进行。开始新探索会离开当前页面，服务端的这一轮补查不会自动停止。</p>
+      <div class="leave-confirm-actions">
+        <a :href="locationPath" class="primary-button">还是离开</a>
+        <button type="button" class="quiet-button" @click="leaveConfirm = false">留在这里</button>
+      </div>
+    </div>
+
+    <section v-if="loading" class="state-screen loading-screen" aria-live="polite" aria-busy="true">
+      <p class="state-eyebrow">探索工作区</p>
       <h1>正在载入探索</h1>
       <p>读取问题、观点和来源材料。</p>
+      <div class="state-skeleton" aria-hidden="true">
+        <span class="skeleton-line is-short"></span>
+        <span class="skeleton-line"></span>
+        <span class="skeleton-block"></span>
+        <span class="skeleton-line is-short"></span>
+      </div>
     </section>
 
     <section v-else-if="error" class="state-screen error-screen" role="alert">
-      <h1>探索暂不可用</h1>
-      <p>{{ error }}</p>
-      <button class="primary-button" type="button" @click="load">重试载入</button>
-      <a v-if="!fixture" :href="locationPath">开始新探索</a>
+      <p class="state-eyebrow">{{ errorKind === 'not-found' ? '找不到这次探索' : errorKind === 'offline' ? '连接中断' : '暂时无法载入' }}</p>
+      <h1>{{ errorKind === 'not-found' ? '这个链接对应不了任何探索' : errorKind === 'offline' ? '网络似乎断开了' : '探索暂不可用' }}</h1>
+      <p v-if="errorKind !== 'not-found'">{{ error }}</p>
+      <p v-if="errorKind === 'not-found'" class="state-hint">链接可能被改动，或者这次探索已被删除。已保存的探索可以重新检索一次。</p>
+      <p v-else-if="errorKind === 'offline'" class="state-hint">恢复网络后会自动重新载入，也可以现在手动重试。</p>
+      <p v-else class="state-hint">服务可能在重启或暂时过载，稍后会自动按退避间隔重试。</p>
+      <div class="state-actions">
+        <button v-if="errorKind !== 'not-found'" class="primary-button" type="button" @click="load()">
+          立即重试<span v-if="retryingIn > 0" class="retry-countdown"> · {{ retryingIn }}s 后自动重试</span>
+        </button>
+        <a v-if="!fixture" :class="errorKind === 'not-found' ? 'state-primary-link' : 'state-secondary-link'" :href="locationPath" @click="onLeaveClick">开始新探索</a>
+        <button v-else class="quiet-button" type="button" @click="load()">重新载入样例</button>
+      </div>
     </section>
 
     <template v-else>
@@ -1339,7 +1492,17 @@ onBeforeUnmount(() => {
             <button type="button" class="delta-dismiss" aria-label="关闭增量提示" @click="clearDelta">×</button>
           </div>
 
-          <div class="map-canvas" aria-label="可缩放、可拖动和展开的分层观点关系图">
+          <div v-if="!snapshot.nodes.length" class="map-empty" role="status">
+            <p class="map-empty-eyebrow">空结果</p>
+            <h2>这次探索还没有观点</h2>
+            <p>检索没有返回可用材料，或者建图时没有抽出观点。可以重新载入，或者换一个更具体的问题。</p>
+            <div class="map-empty-actions">
+              <button type="button" class="primary-button" @click="load()">重新载入</button>
+              <a v-if="!fixture" :href="locationPath">换一个问题</a>
+            </div>
+          </div>
+
+          <div v-else class="map-canvas" aria-label="可缩放、可拖动和展开的分层观点关系图">
             <div ref="stageEl" class="map-stage" :style="{ zoom, height: `${canvasHeight}px` }" @click.self="selectedId = ''">
               <svg class="relations" :viewBox="`0 0 ${stageSize.w} ${stageSize.h}`" preserveAspectRatio="none" aria-hidden="true">
                 <defs>
@@ -1501,7 +1664,7 @@ onBeforeUnmount(() => {
           </section>
           </div>
 
-          <div class="dialogue-footer">
+          <div ref="dialogueFooterEl" class="dialogue-footer">
             <form class="dialogue-form" @submit.prevent="askSelectedNode">
               <input
                 v-model="dialogueDraft"
@@ -3051,4 +3214,49 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .task-confirm-actions button:first-child { border-color: #ff735e; color: #ff735e; }
 .task-confirm-actions button:focus-visible, .task-retry:focus-visible { outline: 2px solid #d1ff45; outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .task-bar { animation: none; background-position: 50% 0; } }
-</style>
+.state-eyebrow { margin: 0 0 6px; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: #7c877f; }
+.state-screen h1 { color: #e9e8de; }
+.state-screen p { color: #929b94; }
+.state-primary-link { display: inline-flex; align-items: center; padding: 8px 13px; border: 1px solid #d1ff45; border-radius: 4px; background: #d1ff45; color: #171b13 !important; font-size: 13px; font-weight: 700; text-decoration: none; }
+.state-secondary-link { display: inline-flex; align-items: center; padding: 8px 13px; border: 1px solid #3d4a45; border-radius: 4px; color: #e9e8de !important; font-size: 13px; text-decoration: none; }
+.state-secondary-link:hover { border-color: #d1ff45; color: #d1ff45 !important; }
+.state-hint { color: #929b94; font-size: 13px; line-height: 1.7; margin: 0 0 16px; }
+.state-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.state-actions a { color: #d1ff45; font-size: 13px; }
+.retry-countdown { color: #171b13; opacity: .7; font-variant-numeric: tabular-nums; }
+.state-skeleton { margin-top: 22px; display: grid; gap: 10px; }
+.skeleton-line, .skeleton-block { display: block; border-radius: 6px; background: linear-gradient(90deg, #1c2320 0%, #26302b 50%, #1c2320 100%); background-size: 200% 100%; animation: skeleton-sweep 1.4s ease-in-out infinite; }
+.skeleton-line { height: 12px; }
+.skeleton-line.is-short { width: 46%; }
+.skeleton-block { height: 180px; }
+@keyframes skeleton-sweep { from { background-position: 120% 0; } to { background-position: -20% 0; } }
+.connection-banner { display: flex; align-items: center; gap: 10px; margin: 0 32px 12px; padding: 9px 12px; border: 1px solid #3d4a45; border-radius: 6px; background: #1b2320; color: #cfd6d0; font-size: 12px; }
+.connection-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #e3c46a; }
+.connection-dot.is-offline { background: #ff977c; }
+.connection-text { flex: 1 1 auto; }
+.connection-time { color: #7c877f; font-variant-numeric: tabular-nums; }
+.banner-action { padding: 4px 9px; border: 1px solid #3d4a45; border-radius: 4px; background: transparent; color: #e9e8de; font-size: 12px; cursor: pointer; }
+.banner-action:hover { border-color: #d1ff45; color: #d1ff45; }
+.leave-confirm { margin: 0 32px 12px; padding: 12px 14px; border: 1px solid #e3c46a; border-radius: 6px; background: #241f12; color: #f0e2c0; }
+.leave-confirm p { margin: 0 0 10px; font-size: 13px; line-height: 1.6; }
+.leave-confirm-actions { display: flex; align-items: center; gap: 10px; }
+.map-empty { margin: 24px 22px; padding: 36px 24px; border: 1px dashed #3d4a45; border-radius: 8px; background: #161c19; }
+.map-empty-eyebrow { margin: 0 0 8px; font-size: 11px; letter-spacing: .12em; color: #7c877f; }
+.map-empty h2 { margin: 0 0 8px; font-size: 17px; color: #e9e8de; }
+.map-empty p { margin: 0 0 16px; color: #929b94; font-size: 13px; line-height: 1.7; }
+.map-empty-actions { display: flex; align-items: center; gap: 14px; }
+.map-empty-actions a { color: #d1ff45; font-size: 13px; }
+@media (max-width: 700px) {
+  .connection-banner, .leave-confirm { margin: 0 14px 10px; }
+  .map-empty { margin: 16px 14px; padding: 26px 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-line, .skeleton-block { animation: none; }
+}
+@media (max-width: 700px) {
+  .question-bar { flex-direction: column; align-items: stretch; gap: 12px; }
+  .question-editor { width: 100%; min-width: 0; }
+  .question-form { align-items: stretch; }
+  .question-form input { width: 100%; font-size: 20px; }
+  .question-form button { align-self: flex-start; }
+}</style>
