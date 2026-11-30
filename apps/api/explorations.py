@@ -108,6 +108,10 @@ def submit_message(exploration_id: str, body: SubmitMessage) -> Exploration:
     return store.update(exploration_id, change)
 
 
+class ResearchCancelled(Exception):
+    """The persisted task was stopped or replaced between model calls."""
+
+
 async def research(exploration_id: str, task_id: str) -> None:
     def current(snapshot: Exploration) -> bool:
         return bool(snapshot.task and snapshot.task.id == task_id and active(snapshot.task)
@@ -129,7 +133,14 @@ async def research(exploration_id: str, task_id: str) -> None:
                     f"研究问题：{snapshot.question}\n当前条件：{snapshot.conditions}\n"
                     f"本次补查：{snapshot.task.query}"
                 )
-                points = await extract_points(sources, model_for(http), question=context)
+                model = model_for(http)
+
+                async def call_if_current(messages: list[dict[str, str]]) -> str:
+                    if not current(store.load(exploration_id)):
+                        raise ResearchCancelled
+                    return await model(messages)
+
+                points = await extract_points(sources, call_if_current, question=context)
 
         def finish(latest: Exploration) -> None:
             if not latest.task or not current(latest):
@@ -151,6 +162,8 @@ async def research(exploration_id: str, task_id: str) -> None:
             latest.task.detail = f"新增 {len(sources)} 条材料、{len(additions)} 个观点。"
 
         store.update(exploration_id, finish)
+    except ResearchCancelled:
+        return
     except Exception as exc:
         if isinstance(exc, HTTPException):
             detail = str(exc.detail)

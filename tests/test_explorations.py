@@ -141,3 +141,41 @@ def test_research_persists_new_evidence(api, monkeypatch):
     assert after["graph_version"] == saved["graph_version"] + 1
     assert after["nodes"][-1]["source_ids"] == [MATERIAL.id]
     assert after["edges"][-1]["origin"] == after["nodes"][-1]["id"]
+
+
+@pytest.mark.parametrize("cancel", ["stop", "change_conditions"])
+def test_cancel_during_invalid_model_reply_skips_retry(api, monkeypatch, cancel):
+    saved = api.post(PATH, json={"question": "怎样学习？"}).json()
+    path = f"{PATH}/{saved['id']}"
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    async def found(http, query):
+        return [MATERIAL]
+
+    async def respond(messages):
+        calls.append(messages)
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        return "invalid JSON"
+
+    monkeypatch.setattr(explorations, "search", found)
+    monkeypatch.setattr(explorations, "model_for", lambda _: respond)
+    with ThreadPoolExecutor(1) as pool:
+        start = pool.submit(api.post, path + "/tasks", json={"query": "补查", "base_condition_version": 1})
+        try:
+            assert entered.wait(5)
+            if cancel == "stop":
+                task_id = api.get(path).json()["task"]["id"]
+                result = api.post(f"{path}/tasks/{task_id}/stop")
+            else:
+                result = api.post(path + "/conditions", json={"conditions": {"目标": "理解"}, "base_condition_version": 1})
+            assert result.json()["task"]["status"] == "cancelled"
+        finally:
+            release.set()
+        assert start.result().status_code == 202
+    assert len(calls) == 1
+    latest = api.get(path).json()
+    assert latest["task"]["status"] == "cancelled"
+    for key in ("graph_version", "nodes", "edges", "sources"):
+        assert latest[key] == saved[key]
