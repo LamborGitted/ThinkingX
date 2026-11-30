@@ -9,10 +9,12 @@ import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
 from contracts.models import (
-    ChangeConditions, CreateExploration, Edge, Exploration, Message,
+    ChangeConditions, CreateExploration, Exploration, GraphPatch, Message,
     Source, StartResearch, SubmitMessage, Task,
 )
+from research.conditions import ConditionImpact, ReviewItem, analyze_condition_change
 from research.extract import ChatCompletionsModel, ExtractionError, extract_points
+from research.followup import ResearchCancelled, SupplementResearch
 from research.initial_map import build_initial_map
 from . import store
 from .sources.zhihu import SearchError, ZhihuSearch
@@ -43,10 +45,13 @@ def model_for(http: httpx.AsyncClient) -> ChatCompletionsModel:
         raise HTTPException(503, str(exc)) from exc
 
 
+def source_search(http: httpx.AsyncClient) -> ZhihuSearch:
+    return ZhihuSearch(http, os.getenv("ZHIHU_ACCESS_SECRET", ""))
+
+
 async def search(http: httpx.AsyncClient, query: str) -> list[Source]:
-    adapter = ZhihuSearch(http, os.getenv("ZHIHU_ACCESS_SECRET", ""))
     try:
-        return await adapter.search(query, limit=5)
+        return await source_search(http).search(query, limit=5)
     except SearchError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
 
@@ -81,19 +86,52 @@ def active(task: Task | None) -> bool:
 
 
 @router.post("/{exploration_id}/conditions")
-def change_conditions(exploration_id: str, body: ChangeConditions) -> Exploration:
+async def change_conditions(
+    exploration_id: str, body: ChangeConditions, http: Annotated[httpx.AsyncClient, Depends(client)],
+) -> Exploration:
     adopted = conditions(body.conditions)
+    baseline = store.load(exploration_id)
+    check_version(baseline, body.base_condition_version)
+    if adopted == baseline.conditions:
+        return baseline
+
+    async def call_if_current(messages: list[dict[str, str]]) -> str:
+        check_version(store.load(exploration_id), body.base_condition_version)
+        try:
+            model = model_for(http)
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            raise ExtractionError(str(exc.detail)) from exc
+        return await model(messages)
+
+    try:
+        impact = await analyze_condition_change(baseline, adopted, call_if_current)
+    except ExtractionError as exc:
+        log.warning("Condition analysis unavailable: %s", exc)
+        impact = ConditionImpact(
+            applicable_node_ids=[],
+            review=[
+                ReviewItem(node_id=node.id, reason="条件已变化，自动分析暂不可用，请核对原文的适用范围。")
+                for node in baseline.nodes if node.kind != "question"
+            ],
+            search_directions=[],
+        )
+    review_ids = {item.node_id for item in impact.review}
 
     def change(snapshot: Exploration) -> None:
         check_version(snapshot, body.base_condition_version)
-        if adopted != snapshot.conditions:
-            snapshot.conditions = adopted
-            snapshot.condition_version += 1
-            if snapshot.task and active(snapshot.task):
-                snapshot.task.status = "cancelled"
-                snapshot.task.detail = "条件已变化，请按新条件开始补查。"
+        if snapshot.graph_version != baseline.graph_version:
+            raise HTTPException(409, "地图已更新，请基于最新地图重试条件修改。")
+        snapshot.conditions = adopted
+        snapshot.condition_version += 1
+        if mark_for_review(snapshot, review_ids):
+            snapshot.graph_version += 1
+        if snapshot.task and active(snapshot.task):
+            snapshot.task.status = "cancelled"
+            snapshot.task.detail = "条件已变化，请按新条件开始补查。"
 
-    return store.update(exploration_id, change)
+    return store.update(exploration_id, change, condition_impact=impact)
 
 
 @router.post("/{exploration_id}/messages")
@@ -108,8 +146,48 @@ def submit_message(exploration_id: str, body: SubmitMessage) -> Exploration:
     return store.update(exploration_id, change)
 
 
-class ResearchCancelled(Exception):
-    """The persisted task was stopped or replaced between model calls."""
+def mark_for_review(snapshot: Exploration, review_ids: set[str]) -> bool:
+    changed = False
+    for node in snapshot.nodes:
+        if node.id in review_ids and not node.needs_review:
+            node.needs_review = True
+            changed = True
+    return changed
+
+
+def merge_research_patch(snapshot: Exploration, patch: GraphPatch) -> None:
+    if not snapshot.task or (
+        patch.exploration_id != snapshot.id or patch.task_id != snapshot.task.id
+        or patch.condition_version != snapshot.condition_version or patch.base_graph_version != snapshot.graph_version
+    ):
+        raise ExtractionError("补查增量与当前地图或任务版本不匹配")
+
+    for existing, added in (
+        (snapshot.sources, patch.add_sources), (snapshot.nodes, patch.add_nodes), (snapshot.edges, patch.add_edges),
+    ):
+        ids = {item.id for item in added}
+        if len(ids) != len(added) or ids.intersection(item.id for item in existing):
+            raise ExtractionError("补查增量包含重复编号")
+
+    existing_nodes = {node.id for node in snapshot.nodes}
+    node_ids = existing_nodes | {node.id for node in patch.add_nodes}
+    source_ids = {source.id for source in snapshot.sources + patch.add_sources}
+    review_ids = set(patch.review_node_ids)
+    if (
+        not review_ids <= existing_nodes
+        or any(not source_ids.issuperset(node.source_ids) for node in patch.add_nodes)
+        or any(edge.origin == edge.target or {edge.origin, edge.target} - node_ids for edge in patch.add_edges)
+    ):
+        raise ExtractionError("补查增量引用了无效的材料、观点或关系")
+
+    review_changed = mark_for_review(snapshot, review_ids)
+    snapshot.sources.extend(patch.add_sources)
+    snapshot.nodes.extend(patch.add_nodes)
+    snapshot.edges.extend(patch.add_edges)
+    if review_changed or patch.add_sources or patch.add_nodes or patch.add_edges:
+        snapshot.graph_version += 1
+    snapshot.task.status = "completed"
+    snapshot.task.detail = patch.reason
 
 
 async def research(exploration_id: str, task_id: str) -> None:
@@ -122,25 +200,18 @@ async def research(exploration_id: str, task_id: str) -> None:
         return
     try:
         async with httpx.AsyncClient() as http:
-            found = await search(http, snapshot.task.query)
-            seen = {source.id for source in snapshot.sources}
-            sources = [s for s in found if s.id not in seen]
-            if not current(store.load(exploration_id)):
-                return
-            points = []
-            if sources:
-                context = (
-                    f"研究问题：{snapshot.question}\n当前条件：{snapshot.conditions}\n"
-                    f"本次补查：{snapshot.task.query}"
-                )
-                model = model_for(http)
+            model = None
 
-                async def call_if_current(messages: list[dict[str, str]]) -> str:
-                    if not current(store.load(exploration_id)):
-                        raise ResearchCancelled
-                    return await model(messages)
+            async def call_model(messages: list[dict[str, str]]) -> str:
+                nonlocal model
+                if model is None:
+                    model = model_for(http)
+                return await model(messages)
 
-                points = await extract_points(sources, call_if_current, question=context)
+            engine = SupplementResearch(call_model, impact=store.load_condition_impact(exploration_id, snapshot.condition_version))
+            patch = await engine.propose(
+                snapshot, snapshot.task, source_search(http), lambda: not current(store.load(exploration_id)),
+            )
 
         def finish(latest: Exploration) -> None:
             if not latest.task or not current(latest):
@@ -149,17 +220,7 @@ async def research(exploration_id: str, task_id: str) -> None:
                 latest.task.status = "failed"
                 latest.task.detail = "地图已更新，请重新补查。"
                 return
-            root = next(n for n in latest.nodes if n.kind == "question" and n.basis == "user_input")
-            latest.sources.extend(sources)
-            existing = {node.id for node in latest.nodes}
-            additions = [point for point in points if point.id not in existing]
-            latest.nodes.extend(additions)
-            for point in additions:
-                latest.edges.append(Edge(id=uuid4().hex, origin=point.id, target=root.id, kind="addresses"))
-            if sources:
-                latest.graph_version += 1
-            latest.task.status = "completed"
-            latest.task.detail = f"新增 {len(sources)} 条材料、{len(additions)} 个观点。"
+            merge_research_patch(latest, patch)
 
         store.update(exploration_id, finish)
     except ResearchCancelled:
@@ -167,7 +228,7 @@ async def research(exploration_id: str, task_id: str) -> None:
     except Exception as exc:
         if isinstance(exc, HTTPException):
             detail = str(exc.detail)
-        elif isinstance(exc, ExtractionError):
+        elif isinstance(exc, (SearchError, ExtractionError)):
             detail = str(exc)
         else:
             detail = "补查失败"

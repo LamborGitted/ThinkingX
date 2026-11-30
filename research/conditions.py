@@ -26,7 +26,7 @@ class ReviewItem(WireModel):
 
 
 class SearchDirection(WireModel):
-    query: NonBlankText
+    query: NonBlankText = Field(max_length=2000)
     reason: NonBlankText
 
 
@@ -44,10 +44,10 @@ async def analyze_condition_change(
         for name in sorted(snapshot.conditions.keys() | new_conditions.keys())
         if snapshot.conditions.get(name) != new_conditions.get(name)
     }
-    if not changes:
+    points = [node for node in snapshot.nodes if node.kind != "question"]
+    if not changes or not points:
         return ConditionImpact(applicable_node_ids=[], review=[], search_directions=[])
 
-    points = [node for node in snapshot.nodes if node.kind != "question"]
     point_ids = {node.id for node in points}
     review_already_needed = {node.id for node in points if node.needs_review}
 

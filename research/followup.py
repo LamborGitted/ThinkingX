@@ -39,9 +39,13 @@ class PatchPlan(WireModel):
     links: list[CandidateLink]
 
 
+class ResearchCancelled(CancelledError):
+    """The task was stopped or superseded while this engine was running."""
+
+
 def check_cancelled(cancelled: Callable[[], bool]) -> None:
     if cancelled():
-        raise CancelledError
+        raise ResearchCancelled
 
 
 async def search_new_sources(
@@ -133,13 +137,6 @@ async def select_patch_nodes(
             links.setdefault((link.target, link.origin, link.kind))
         else:
             links.setdefault((link.origin, link.target, link.kind))
-    linked_to_existing = {origin for origin, target, _ in links if target in existing}
-    root = next((node.id for node in snapshot.nodes if node.kind == "question" and node.basis == "user_input"), None)
-    if root is not None:
-        for node in nodes:
-            if node.id not in linked_to_existing:
-                links.setdefault((node.id, root, "addresses"))
-
     edges = []
     for origin, target, kind in links:
         identity = json.dumps([snapshot.id, origin, target, kind], ensure_ascii=False)
@@ -200,7 +197,7 @@ class SupplementResearch:
         if not nodes:
             reason += "。本次没有有效的地图新增"
         if reviews:
-            reason += "。待复查：" + "；".join(f"{review.node_id}：{review.reason}" for review in reviews)
+            reason += f"。{len(reviews)} 条已有观点待复查：" + "；".join(review.reason for review in reviews)
         check_cancelled(cancelled)
         return GraphPatch(
             exploration_id=snapshot.id, task_id=task.id, condition_version=task.condition_version,
