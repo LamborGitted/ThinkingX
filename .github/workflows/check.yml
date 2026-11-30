@@ -17,4 +17,5 @@ jobs:
       - run: npx playwright install --with-deps chromium --only-shell
         working-directory: apps/web
       - run: npm --prefix apps/web test
+      - run: npm --prefix apps/web run test:unit
       - run: npm --prefix apps/web run test:acceptance
