@@ -99,6 +99,26 @@ describe('fans', () => {
   })
 })
 
+describe('lanes', () => {
+  it('gives every edge in a shared fan its own corridor lane', () => {
+    const views = [
+      view('e1', 'q', 's1', 100, 100),
+      view('e2', 'q', 's2', 100, 200),
+      view('e3', 'q', 's3', 100, 300),
+    ]
+    const laid = spreadFans(views)
+    expect(new Set(laid.map(item => item.lane)).size).toBe(3)
+    expect(laid.every(item => Math.abs(item.lane) <= 6)).toBe(true)
+  })
+
+  it('shifts the corridor by the lane so parallel edges stop overlapping', () => {
+    const base: EdgeViewInput = { ...view('e1', 'q', 's1', 160, 200), lane: 0 }
+    const straight = edgePath(base, 1000, { w: 118, h: 39 }, { w: 118, h: 39 })
+    const shifted = edgePath({ ...base, lane: 6 }, 1000, { w: 118, h: 39 }, { w: 118, h: 39 })
+    expect(straight).not.toBe(shifted)
+  })
+})
+
 describe('edgePath', () => {
   const half = { w: 118, h: 39 }
 

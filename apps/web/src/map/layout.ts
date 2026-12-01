@@ -23,7 +23,11 @@ export interface EdgeViewInput {
   targetOffset: Point
   fan: number
   targetFan: number
+  /** Small lateral offset so edges sharing a corridor run on separate lines. */
+  lane?: number
 }
+
+export const round = (value: number) => Math.round(value * 10) / 10
 
 /** Card height (76) plus breathing room. */
 export const NODE_GAP = 112
@@ -132,10 +136,20 @@ export function spreadFans<T extends EdgeViewInput>(views: readonly T[]): T[] {
   for (const list of byTarget.values()) {
     spread(list, view => view.origin, (view, value) => { view.targetFan = value })
   }
+
+  // Edges from the same card still share one vertical corridor. Nudge each edge
+  // sideways (in the same order as its exit fan) so the corridor reads as lanes
+  // instead of one thick cable.
+  for (const list of byOrigin.values()) {
+    if (list.length < 2) continue
+    const step = Math.min(6, 18 / list.length)
+    const order = [...list].sort((a, b) => a.target.y - b.target.y || a.target.x - b.target.x)
+    order.forEach((view, index) => {
+      view.lane = round((index - (order.length - 1) / 2) * step)
+    })
+  }
   return next
 }
-
-export const round = (value: number) => Math.round(value * 10) / 10
 
 export function edgePath(
   view: EdgeViewInput,
@@ -160,7 +174,7 @@ export function edgePath(
     const direction = Math.sign(deltaX)
     const fromX = startX + direction * (from.w + 3)
     const toX = endX - direction * (to.w + 3)
-    const midX = (fromX + toX) / 2 + (view.fan + view.targetFan) / 2
+    const midX = (fromX + toX) / 2 + (view.fan + view.targetFan) / 2 + (view.lane ?? 0)
     const exitY = startY + view.fan
     const entryY = endY + view.targetFan
     return `M ${round(fromX)} ${round(exitY)} C ${round(midX)} ${round(exitY)}, ${round(midX)} ${round(entryY)}, ${round(toX)} ${round(entryY)}`

@@ -7,13 +7,14 @@ import type { components } from './api.generated'
 import SourceCard from './components/SourceCard.vue'
 import NextStepCard from './components/NextStepCard.vue'
 import { ConditionConflictError, ConditionRequestError, submitConditions as submitConditionChange } from './condition-service'
-import { ask as askDialogue, DialogueConflictError, DialogueUnavailableError } from './dialogue-service'
+import { ask as askDialogue, DialogueConflictError, DialogueRequestError, DialogueUnavailableError } from './dialogue-service'
 import { diffGraph } from './map/diff'
 import {
   canvasHeightFor,
   edgePath as buildEdgePath,
   hiddenCountFor,
   hiddenNodes,
+  LAYER_ORDER,
   layerXFor,
   mobileSlots,
   placeDesktop,
@@ -28,6 +29,7 @@ type Node = Exploration['nodes'][number]
 type Edge = Exploration['edges'][number]
 type DialogueReply = components['schemas']['DialogueReply']
 type DialogueTurn = components['schemas']['DialogueTurn']
+type Basis = Node['basis']
 
 interface Point {
   x: number
@@ -44,6 +46,7 @@ interface EdgeView {
   targetOffset: Point
   fan: number
   targetFan: number
+  lane: number
 }
 
 const snapshot = ref<Exploration>()
@@ -71,6 +74,12 @@ const lastSyncedAt = ref<Date>()
 const leaveConfirm = ref(false)
 const questionDraft = ref('')
 const questionNotice = ref('')
+const regenOpen = ref(false)
+const questionStage = ref('')
+const questionElapsed = ref(0)
+let questionTicker: number | undefined
+let questionStageA: number | undefined
+let questionStageB: number | undefined
 const conditionSheetOpen = ref(false)
 const conditionBase = ref<Exploration>()
 const conditionDraft = ref<Record<string, string>>({})
@@ -84,6 +93,11 @@ const localQuestions = ref<string[]>([])
 const dialogueDraft = ref('')
 const dialogueSending = ref(false)
 const dialogueError = ref('')
+const dialogueRetryMessage = ref('')
+const showAllQuestions = ref(false)
+const expandedLayers = ref<Set<Basis>>(new Set())
+const roundOf = reactive(new Map<string, number>())
+const currentRound = ref(0)
 const localDialogues = ref<DialogueTurn[]>([])
 const highlightedSourceId = ref('')
 const detailScrollEl = ref<HTMLElement>()
@@ -263,9 +277,7 @@ function relayout() {
 
 watch([() => snapshot.value?.id, () => snapshot.value?.nodes, mobileLayout], relayout, { immediate: true })
 
-const canvasHeight = computed(() =>
-  canvasHeightFor(snapshot.value?.nodes ?? [], layoutY, mobileLayout.value)
-)
+
 
 const graphNodes = computed(() => (snapshot.value?.nodes ?? []).map(node => ({
   node,
@@ -288,6 +300,7 @@ const graphEdges = computed<EdgeView[]>(() => {
       targetOffset: dragOffsets.get(edge.target) ?? { x: 0, y: 0 },
       fan: 0,
       targetFan: 0,
+      lane: 0,
     }]
   })
 
@@ -296,14 +309,68 @@ const graphEdges = computed<EdgeView[]>(() => {
 
 const hiddenNodeIds = computed(() => hiddenNodes(snapshot.value?.edges ?? [], collapsedIds.value))
 
-const visibleGraphNodes = computed(() => graphNodes.value.filter(item => !hiddenNodeIds.value.has(item.node.id)))
+// A single column gets unreadably long on a real exploration. Keep the first
+// few cards per layer and offer an explicit "show the rest" control; positions
+// stay frozen while the layer is folded.
+const LAYER_LIMIT = 4
+const layerGroups = computed(() => {
+  const groups = new Map<Basis, Array<{ id: string; y: number }>>()
+  for (const item of graphNodes.value) {
+    groups.set(item.node.basis, [...(groups.get(item.node.basis) ?? []), { id: item.node.id, y: item.position.y }])
+  }
+  for (const list of groups.values()) list.sort((a, b) => a.y - b.y)
+  return groups
+})
+
+const overLimitNodeIds = computed(() => {
+  const set = new Set<string>()
+  for (const basis of LAYER_ORDER) {
+    const list = layerGroups.value.get(basis) ?? []
+    if (expandedLayers.value.has(basis) || list.length <= LAYER_LIMIT) continue
+    for (const item of list.slice(LAYER_LIMIT)) set.add(item.id)
+  }
+  return set
+})
+
+const layerOverflow = computed(() => {
+  const rows: Array<{ basis: Basis; hidden: number; x: number; y: number }> = []
+  for (const basis of LAYER_ORDER) {
+    const list = layerGroups.value.get(basis) ?? []
+    if (expandedLayers.value.has(basis) || list.length <= LAYER_LIMIT) continue
+    const last = list[LAYER_LIMIT - 1]
+    rows.push({ basis, hidden: list.length - LAYER_LIMIT, x: layerX.value[basis], y: last.y + 70 })
+  }
+  return rows
+})
+
+const hiddenAll = computed(() => new Set([...hiddenNodeIds.value, ...overLimitNodeIds.value]))
+
+const visibleGraphNodes = computed(() => graphNodes.value.filter(item => !hiddenAll.value.has(item.node.id)))
 const visibleNodeIds = computed(() => new Set(visibleGraphNodes.value.map(item => item.node.id)))
 const visibleGraphEdges = computed(() => graphEdges.value.filter(({ edge }) =>
   visibleNodeIds.value.has(edge.origin) && visibleNodeIds.value.has(edge.target),
 ))
+
+// Folded layers must not leave empty canvas behind: size the stage from what is visible.
+const canvasHeight = computed(() => {
+  const visible = visibleGraphNodes.value
+  const slots = new Map(visible.map(item => [item.node.id, item.position.y]))
+  return canvasHeightFor(visible.map(item => item.node), slots, mobileLayout.value)
+})
 const selectedHasChildren = computed(() => snapshot.value?.edges.some(edge => edge.target === selectedId.value) ?? false)
 const selectedBranchCollapsed = computed(() => collapsedIds.value.has(selectedId.value))
 const hasOffsets = computed(() => dragOffsets.size > 0)
+
+const questionList = computed<string[]>(() =>
+  fixture ? localQuestions.value : (snapshot.value?.messages ?? []).map(item => item.text),
+)
+const visibleQuestions = computed(() =>
+  showAllQuestions.value ? questionList.value : questionList.value.slice(-2),
+)
+const questionActionLabel = computed(() =>
+  fixture ? '打开样例' : busy.value ? '处理中…' : snapshot.value ? '新建探索' : '生成地图',
+)
+const hasRounds = computed(() => roundOf.size > 0)
 
 const focusRelations = computed(() => {
   const node = expandedNode.value
@@ -355,9 +422,9 @@ function nodeHalfSize(nodeId: string) {
   }
 }
 
-function edgePath({ edge, origin, target, originOffset, targetOffset, fan, targetFan }: EdgeView) {
+function edgePath({ edge, origin, target, originOffset, targetOffset, fan, targetFan, lane }: EdgeView) {
   return buildEdgePath(
-    { edge, origin, target, originOffset, targetOffset, fan, targetFan },
+    { edge, origin, target, originOffset, targetOffset, fan, targetFan, lane },
     stageSize.value.w || 800,
     nodeHalfSize(edge.origin),
     nodeHalfSize(edge.target),
@@ -549,6 +616,12 @@ function resetViewState() {
   taskResult.value = null
   taskStartedAt.value = null
   dismissedNextSteps.value = []
+  regenOpen.value = false
+  showAllQuestions.value = false
+  expandedLayers.value = new Set()
+  roundOf.clear()
+  currentRound.value = 0
+  dialogueRetryMessage.value = ''
   for (const shell of shellEls.values()) gsap.set(shell, { x: 0, y: 0 })
 }
 
@@ -675,6 +748,14 @@ function noteDelta(previous: Exploration | undefined, next: Exploration) {
     sources: delta.addedSourceIds.length,
   }
   if (!delta.changed) return
+
+  // Session-only round tracking: a completed task can only be attributed to the
+  // nodes that appeared while it ran. Durable rounds need `Node.round` (R2/R7).
+  if (next.task?.status === 'completed') {
+    const roundNumber = currentRound.value + 1
+    for (const id of delta.addedNodeIds) roundOf.set(id, roundNumber)
+    currentRound.value = roundNumber
+  }
 
   recentNodeIds.value = delta.addedNodeIds
   recentEdgeIds.value = delta.addedEdgeIds
@@ -924,7 +1005,29 @@ watch(() => [snapshot.value?.id, snapshot.value?.task?.id, taskActive.value] as 
   cleanup(() => { stopped = true; window.clearTimeout(timer) })
 })
 
-async function openQuestion() {
+function startQuestionProgress() {
+  stopQuestionProgress()
+  const started = Date.now()
+  questionElapsed.value = 0
+  questionStage.value = '正在检索知乎材料…'
+  questionTicker = window.setInterval(() => {
+    questionElapsed.value = Math.round((Date.now() - started) / 1000)
+  }, 1000)
+  questionStageA = window.setTimeout(() => { questionStage.value = '正在抽取观点并整理关系…' }, 5000)
+  questionStageB = window.setTimeout(() => { questionStage.value = '正在写入地图…' }, 14000)
+}
+
+function stopQuestionProgress() {
+  window.clearInterval(questionTicker)
+  window.clearTimeout(questionStageA)
+  window.clearTimeout(questionStageB)
+  questionTicker = undefined
+  questionStageA = undefined
+  questionStageB = undefined
+  questionStage.value = ''
+}
+
+async function openQuestion(force = false) {
   if (fixture) {
     questionNotice.value = questionDraft.value.trim() === snapshot.value?.question
       ? '已打开当前探索样例。' : '当前离线演示只包含这个问题，输入内容未提交。'
@@ -932,12 +1035,22 @@ async function openQuestion() {
   }
   const question = questionDraft.value.trim()
   if (!question || busy.value) return
+  if (!force && snapshot.value && question === snapshot.value.question) {
+    regenOpen.value = true
+    questionNotice.value = ''
+    return
+  }
   busy.value = true
-  questionNotice.value = '正在检索知乎材料并生成地图…'
+  regenOpen.value = false
+  questionNotice.value = ''
+  startQuestionProgress()
   try {
-    const body: components['schemas']['CreateExploration'] = {
-      question, conditions: { '学习目标': '独立解题', '使用方式': '先尝试，再看提示' },
-    }
+    // Keep whatever conditions the reader already adopted; a new exploration
+    // must not silently fall back to the defaults.
+    const conditions = snapshot.value?.conditions
+      ? { ...snapshot.value.conditions }
+      : { '学习目标': '独立解题', '使用方式': '先尝试，再看提示' }
+    const body: components['schemas']['CreateExploration'] = { question, conditions }
     const data = await requestSnapshot('/api/v1/explorations', body)
     const url = new URL(location.href)
     url.searchParams.set('exploration', data.id)
@@ -945,12 +1058,20 @@ async function openQuestion() {
     resetViewState()
     adopt(data)
     conversationDraft.value = ''
-    questionNotice.value = '地图已保存'
+    questionNotice.value = `新探索已建立（条件 v${data.condition_version}）`
   } catch (cause) {
-    questionNotice.value = cause instanceof Error ? cause.message : '创建探索失败，请重试。'
+    const message = cause instanceof Error ? cause.message : '创建探索失败，请重试。'
+    questionNotice.value = message.includes('超时')
+      ? `${message}（问题与条件已保留，可以直接重试）`
+      : message
   } finally {
+    stopQuestionProgress()
     busy.value = false
   }
+}
+
+function regenerateWithCurrentConditions() {
+  void openQuestion(true)
 }
 
 async function submitAction(suffix: string, payload: object): Promise<boolean> {
@@ -1021,6 +1142,7 @@ async function askSelectedNode() {
   const generation = workspaceGeneration
   dialogueSending.value = true
   dialogueError.value = ''
+  dialogueRetryMessage.value = ''
   try {
     const reply = await askDialogue(current, { nodeId: node.id, message }, { fixture })
     if (generation !== workspaceGeneration) return
@@ -1053,12 +1175,43 @@ async function askSelectedNode() {
       dialogueError.value = latest ? '上下文已更新，已重新载入探索。请确认后再次提问。' : '上下文已更新，请重新载入探索后再次提问。'
     } else if (cause instanceof DialogueUnavailableError) {
       dialogueError.value = `${cause.message}。这条提问没有保存。`
+    } else if (cause instanceof DialogueRequestError && cause.status === 502) {
+      // The server rejects answers whose claims are not backed by the visible
+      // material. That is a content problem, not an outage: keep the question so
+      // the reader can retry or rephrase.
+      dialogueError.value = '回答没有通过引用校验（不是服务故障）：结论缺少材料支撑。可以换一个更具体的问法，或重试这一问。'
+      dialogueDraft.value = message
+      dialogueRetryMessage.value = message
     } else {
       dialogueError.value = cause instanceof Error ? cause.message : '提问失败，请重试。'
     }
   } finally {
     if (generation === workspaceGeneration) dialogueSending.value = false
   }
+}
+
+function retryDialogue() {
+  dialogueDraft.value = dialogueRetryMessage.value
+  void askSelectedNode()
+}
+
+function organizeByRound() {
+  const nodes = snapshot.value?.nodes ?? []
+  if (!nodes.length) return
+  const order = new Map(nodes.map((node, index) => [node.id, index]))
+  const sorted = [...nodes].sort((a, b) => {
+    const layerDiff = LAYER_ORDER.indexOf(a.basis) - LAYER_ORDER.indexOf(b.basis)
+    if (layerDiff) return layerDiff
+    const roundDiff = (roundOf.get(a.id) ?? 0) - (roundOf.get(b.id) ?? 0)
+    if (roundDiff) return roundDiff
+    return (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)
+  })
+  const next = mobileLayout.value
+    ? mobileSlots(sorted)
+    : placeDesktop(sorted, new Map(), false)
+  layoutY.clear()
+  for (const [id, y] of next) layoutY.set(id, y)
+  showConditionNotice('已按轮次整理：同一轮的观点排在一起')
 }
 
 function revealLatestTurn() {
@@ -1372,10 +1525,20 @@ onBeforeUnmount(() => {
       <section class="question-bar" aria-label="当前探索问题">
         <div class="question-editor">
           <label for="question">探索问题</label>
-          <form class="question-form" @submit.prevent="openQuestion">
+          <form class="question-form" @submit.prevent="openQuestion()">
             <input id="question" v-model="questionDraft" autocomplete="off" placeholder="输入想研究的问题" maxlength="2000" :disabled="busy || submittingConditions">
-            <button class="primary-button" type="submit" :disabled="busy || submittingConditions || !questionDraft.trim()">{{ fixture ? '打开样例' : busy ? '处理中…' : '生成地图' }}</button>
+            <button class="primary-button" type="submit" :disabled="busy || submittingConditions || !questionDraft.trim()">{{ questionActionLabel }}</button>
           </form>
+          <p v-if="busy && questionStage" class="question-progress" role="status">
+            {{ questionStage }} <span>已用 {{ questionElapsed }}s · 阶段为估算</span>
+          </p>
+          <div v-if="regenOpen" class="regen-notice" role="status">
+            <p>这已经是当前探索。要按现在的条件重新生成，还是继续看当前地图？</p>
+            <div class="regen-actions">
+              <button type="button" class="primary-button" @click="regenerateWithCurrentConditions">按当前条件重新生成</button>
+              <button type="button" class="quiet-button" @click="regenOpen = false">继续看当前地图</button>
+            </div>
+          </div>
           <p v-if="questionNotice" class="question-notice" role="status">{{ questionNotice }}</p>
         </div>
         <div v-if="snapshot" class="conditions" aria-label="当前采用的探索条件">
@@ -1426,6 +1589,7 @@ onBeforeUnmount(() => {
               <button type="button" aria-label="复位卡片位置" title="复位卡片位置" :disabled="!hasOffsets" @click="resetPositions">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.2" /><path d="M10 2.5v3M10 14.5v3M2.5 10h3M14.5 10h3" /></svg>
               </button>
+              <button v-if="hasRounds" class="round-tool" type="button" aria-label="按轮次整理卡片" title="按轮次整理卡片" @click="organizeByRound">按轮次</button>
               <button class="branch-toggle" type="button" :disabled="!selectedHasChildren"
                 :aria-pressed="selectedBranchCollapsed"
                 :aria-label="selectedBranchCollapsed ? '展开选中节点的分支' : '收起选中节点的分支'"
@@ -1460,6 +1624,9 @@ onBeforeUnmount(() => {
             <span v-if="deltaReason" class="delta-reason">{{ deltaReason }}</span>
             <button type="button" class="delta-dismiss" aria-label="关闭增量提示" @click="clearDelta">×</button>
           </div>
+          <button v-if="expandedLayers.size" type="button" class="layer-reset" @click="expandedLayers = new Set()">
+            收起长列
+          </button>
 
           <div v-if="!snapshot.nodes.length" class="map-empty" role="status">
             <p class="map-empty-eyebrow">空结果</p>
@@ -1531,7 +1698,7 @@ onBeforeUnmount(() => {
                 >
                   <span class="node-grip node-layer" aria-hidden="true" title="拖动卡片重新排布"><i></i><i></i><i></i></span>
                   <span class="node-content">
-                    <span class="node-kind">{{ nodeLabels[node.basis] }} · {{ kindLabels[node.kind] }}<template v-if="node.needs_review"> · 待复查</template></span>
+                    <span class="node-kind"><span v-if="roundOf.get(node.id)" class="node-round">第{{ roundOf.get(node.id) }}轮</span>{{ nodeLabels[node.basis] }} · {{ kindLabels[node.kind] }}<template v-if="node.needs_review"> · 待复查</template></span>
                     <span class="node-text">{{ node.text }}</span>
                   </span>
                 </button>
@@ -1557,6 +1724,15 @@ onBeforeUnmount(() => {
 
               <span v-if="!visibleGraphNodes.length" class="empty-map">当前探索还没有观点节点。</span>
             </div>
+          </div>
+          <div v-if="layerOverflow.length" class="layer-fold-bar">
+            <button
+              v-for="row in layerOverflow"
+              :key="`more-${row.basis}`"
+              type="button"
+              class="layer-more"
+              @click="expandedLayers = new Set([...expandedLayers, row.basis])"
+            >{{ nodeLabels[row.basis] }}还有 {{ row.hidden }} 张 · 展开</button>
           </div>
           <footer class="map-caption">
             <span v-if="activeEdge" class="edge-caption">
@@ -1615,7 +1791,7 @@ onBeforeUnmount(() => {
 
           <section class="dialogue-section" aria-labelledby="dialogue-title">
             <div class="dialogue-heading">
-              <h3 id="dialogue-title">就这条继续问</h3>
+              <h3 id="dialogue-title">问这条</h3>
               <span v-if="nodeDialogues.length">{{ nodeDialogues.length }} 轮</span>
             </div>
 
@@ -1659,11 +1835,14 @@ onBeforeUnmount(() => {
                 maxlength="4000"
                 :disabled="dialogueSending"
               >
-              <button type="submit" :disabled="dialogueSending || !dialogueDraft.trim()">{{ dialogueSending ? '回答中…' : '提问' }}</button>
+              <button type="submit" :disabled="dialogueSending || !dialogueDraft.trim()">{{ dialogueSending ? '回答中…' : '问这条' }}</button>
             </form>
             <p v-if="dialogueSending" class="dialogue-status" role="status">Prism 正在读当前条件和材料…</p>
-            <p v-if="dialogueError" class="dialogue-error" role="alert">{{ dialogueError }}</p>
-            <p class="dialogue-hint">{{ fixture ? '离线模拟回答，只复用样例材料；真实回答需要 B04 对话引擎。' : '回答随探索保存；条件变化后旧问答保留原版本。' }}</p>
+            <p v-if="dialogueError" class="dialogue-error" role="alert">
+              {{ dialogueError }}
+              <button v-if="dialogueRetryMessage" type="button" class="dialogue-retry" @click="retryDialogue">用原问题重试</button>
+            </p>
+            <p class="dialogue-hint">{{ fixture ? '离线模拟回答，只复用样例材料；真实回答需要 B04 对话引擎。' : '回答会引用这条观点的材料，不会改写地图；补查请用右侧任务面板。' }}</p>
           </div>
         </aside>
 
@@ -1692,23 +1871,27 @@ onBeforeUnmount(() => {
       <section class="bottom-rail" aria-label="对话与研究任务">
         <div class="conversation-panel">
           <div class="bottom-title">
-            <strong>围绕当前观点继续追问</strong>
+            <strong>加入待查清单</strong>
+            <span class="panel-sub">只记录问题，不发起检索</span>
           </div>
           <div class="conversation-content">
-            <div v-if="localQuestions.length || snapshot.messages?.length" class="local-messages" aria-live="polite">
-              <p v-for="(message, index) in (fixture ? localQuestions : (snapshot.messages ?? []).map(item => item.text))" :key="`${index}-${message}`">{{ message }}</p>
+            <div v-if="questionList.length" class="local-messages" :class="{ 'is-expanded': showAllQuestions }" aria-live="polite">
+              <p v-for="(message, index) in visibleQuestions" :key="`${index}-${message}`">{{ message }}</p>
+              <button v-if="questionList.length > 2" type="button" class="local-messages-toggle" @click="showAllQuestions = !showAllQuestions">
+                {{ showAllQuestions ? '收起清单' : `展开全部 ${questionList.length} 条` }}
+              </button>
             </div>
             <form class="conversation-form" @submit.prevent="addLocalQuestion">
-              <input v-model="conversationDraft" :aria-label="selected ? `围绕节点“${selected.text}”提问` : '输入探索问题'" placeholder="例如：为什么这个前提需要复查？">
-              <button class="send-button" type="submit" :disabled="busy || !conversationDraft.trim()">记录问题</button>
+              <input v-model="conversationDraft" aria-label="加入待查清单的问题" placeholder="例如：为什么这个前提需要复查？">
+              <button class="send-button" type="submit" :disabled="busy || !conversationDraft.trim()">加入清单</button>
             </form>
-            <span class="local-note">{{ fixture ? '问题仅保存在当前页面' : '追问随探索保存，可在研究任务中发起补查。' }}</span>
+            <span class="local-note">{{ fixture ? '问题仅保存在当前页面。' : '会随探索保存；要真正检索，请到右侧「研究任务」发起补查。' }}</span>
           </div>
         </div>
 
         <aside class="task-panel" aria-label="研究任务">
           <div class="bottom-title">
-            <strong>研究任务</strong>
+            <strong>发起补查</strong>
             <span class="task-query">{{ snapshot.task?.query ?? '暂无进行中的研究' }}</span>
           </div>
 
@@ -1748,7 +1931,7 @@ onBeforeUnmount(() => {
               <button class="task-retry" type="button" @click="retryResearch">按同样的问题重试</button>
             </div>
           </template>
-          <p v-else class="task-hint">还没有发起补查。输入一个问题开始，或先从对话里问出「需补查」。</p>
+          <p v-else class="task-hint">还没有发起补查。补查会检索新材料并改写地图；输入一个问题开始，或先从右侧「问这条」里问出「需补查」。</p>
 
           <div v-if="stopConfirmOpen" class="task-confirm" role="group" aria-label="确认停止补查">
             <p>停止后这一轮的结果不会写入地图。</p>
@@ -1764,8 +1947,9 @@ onBeforeUnmount(() => {
           <p v-if="fixture" class="sim-note">演示状态流转与增量高亮，不调用真实检索。</p>
           <form v-if="!fixture" class="conversation-form" @submit.prevent="researchAction">
             <input v-model="researchQuery" aria-label="补查问题" :placeholder="taskActive ? '补查进行中…' : '输入要补查的问题'" :disabled="busy || taskActive">
-            <button type="submit" :disabled="busy || (!taskActive && !researchQuery.trim())">{{ taskActive ? '停止补查' : '开始补查' }}</button>
+            <button type="submit" :disabled="busy || (!taskActive && !researchQuery.trim())">{{ taskActive ? '停止补查' : '发起补查' }}</button>
           </form>
+          <p v-if="!fixture" class="task-form-note">发起补查会检索新材料并改写地图，不只是问答。</p>
         </aside>
       </section>
 
@@ -3202,7 +3386,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .task-bar i { display: none; }
 @keyframes task-bar-run { from { background-position: 100% 0; } to { background-position: 0% 0; } }
 .task-progress-text { margin: 0; color: #e9e8de; font-size: 12px; line-height: 1.5; }
-.task-hint { margin: 0; color: #929b94; font-size: 11px; line-height: 1.5; }
+.task-hint, .task-form-note { margin: 0; color: #929b94; font-size: 11px; line-height: 1.5; }
 .task-result-main { margin: 0; color: #e9e8de; font-size: 12px; line-height: 1.6; }
 .task-result-main b { color: #d1ff45; font-weight: 600; }
 .task-result-note { margin: 0; color: #aab2aa; font-size: 11px; }
@@ -3292,4 +3476,35 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .relation-hit.active { stroke: rgba(209, 255, 69, .16); }
 .node-shell.is-edge-active .map-node { box-shadow: 0 0 0 2px #d1ff45; }
 .edge-caption { color: #d1ff45; }
+
+/* B1/B5/B7: name the three inputs by intent and explain the side effects. */
+.panel-sub { margin-left: 8px; color: #7c877f; font-size: 11px; font-weight: 400; }
+.question-progress { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; color: #d1ff45; font-size: 12px; }
+.question-progress span { color: #7c877f; }
+.regen-notice { margin-top: 10px; padding: 10px 12px; border: 1px solid #4a4430; background: #1d1b11; }
+.regen-notice p { margin: 0 0 8px; color: #e3c46a; font-size: 12.5px; }
+.regen-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.regen-actions button { font-size: 12px; }
+.local-messages.is-expanded { max-height: 190px; }
+.local-messages-toggle { margin-top: 2px; padding: 0; border: 0; background: transparent; color: #9fb4c7; font: inherit; font-size: 11px; text-decoration: underline; cursor: pointer; }
+.local-messages-toggle:hover { color: #d1ff45; }
+.dialogue-retry { display: inline-block; margin-left: 8px; padding: 2px 7px; border: 1px solid #6b4a3f; border-radius: 3px; background: transparent; color: #ff977c; font: inherit; font-size: 11px; cursor: pointer; }
+.dialogue-retry:hover { border-color: #ff977c; }
+
+/* B4: a 1px dashed border snaps badly under fractional zoom; use a solid edge
+   plus an inset ring so the block keeps the same visual weight at any scale. */
+.condition-version { border: 1px solid #3a4a43; box-shadow: inset 0 0 0 1px #2a3531; }
+.condition-suggestion.is-server { border-style: solid; border-color: #e3c46a; box-shadow: inset 0 0 0 1px rgba(227, 196, 106, .32); }
+
+/* B8: fold an over-long single column instead of scrolling past card after card. */
+.layer-fold-bar { display: flex; justify-content: center; gap: 8px; padding: 6px 12px; border-top: 1px solid #2a3531; background: var(--surface); }
+.layer-more { position: static; transform: none; pointer-events: auto; padding: 5px 10px; border: 1px solid #4a5a52; border-radius: 3px; background: #151a18; color: #9fb4c7; font: inherit; font-size: 11.5px; cursor: pointer; }
+.layer-more:hover { border-color: #d1ff45; color: #d1ff45; }
+.layer-reset { margin: 6px 0 0; padding: 0; border: 0; background: transparent; color: #9fb4c7; font: inherit; font-size: 11.5px; text-decoration: underline; cursor: pointer; }
+.layer-reset:hover { color: #d1ff45; }
+
+/* B9: round badges + explicit re-organise (never automatic). */
+.node-round { display: inline-block; margin-right: 6px; padding: 0 4px; border: 1px solid #3d4a45; background: #101313; color: #9fb4c7; font-size: 10px; letter-spacing: .04em; }
+.round-tool { width: auto !important; padding: 0 8px !important; font-size: 11.5px !important; color: #9fb4c7 !important; }
+.round-tool:hover:not(:disabled) { color: #d1ff45 !important; border-color: #d1ff45 !important; }
 </style>
