@@ -45,7 +45,7 @@ test('运行中显示已运行时长与进展，停止需要二次确认，停�
   await expect(page.locator('.task-state')).toContainText('已停止')
   await expect(page.locator('.task-result-main')).toContainText('已停止，本轮没有写入新内容')
   await expect(page.locator('.task-confirm')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '开始补查' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '发起补查' })).toBeVisible()
 })
 
 test('失败时按原因给出说明，并能用同一个问题重试', async ({ page }) => {

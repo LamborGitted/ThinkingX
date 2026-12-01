@@ -70,7 +70,7 @@ test('a late dialogue refresh cannot switch the workspace or its next action bac
   await expect(page.locator('.dialogue-form input')).toBeEnabled()
   await page.locator('.conversation-form input').first().fill('保存在 B')
   const nextAction = page.waitForRequest('**/explorations/*/messages')
-  await page.getByRole('button', { name: '记录问题' }).click()
+  await page.getByRole('button', { name: '加入清单' }).click()
   expect((await nextAction).url()).toMatch(/\/B\/messages$/)
 })
 
@@ -96,4 +96,38 @@ test('reloading the same exploration discards an older pending dialogue', async 
   await (await response).finished()
   await expect(page.locator('.dialogue-error')).toHaveCount(0)
   await expect(page.locator('.dialogue-form input')).toHaveValue('重载后的草稿')
+})
+
+test('same question asks before starting a new exploration, and keeps conditions', async ({ page }) => {
+  const initial = structuredClone(example)
+  const base = '/api/v1/explorations/' + initial.id
+  await page.route('**' + base, route => route.fulfill({ json: initial }))
+  const posts: { conditions: Record<string, string> }[] = []
+  await page.route('**/api/v1/explorations', route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    posts.push(route.request().postDataJSON())
+    return route.fulfill({ status: 201, json: { ...initial, id: 'B' } })
+  })
+  await page.goto('/?exploration=' + initial.id)
+  await page.locator('#question').fill(initial.question)
+  await page.getByRole('button', { name: '新建探索' }).click()
+  await expect(page.locator('.regen-notice')).toBeVisible()
+  expect(posts).toHaveLength(0)
+  await page.getByRole('button', { name: '按当前条件重新生成' }).click()
+  await expect(page).toHaveURL(/exploration=B$/)
+  expect(posts[0].conditions).toEqual(initial.conditions)
+})
+
+test('dialogue 502 is explained as a citation check and the draft is kept', async ({ page }) => {
+  const initial = { ...structuredClone(example), task: null }
+  const base = '/api/v1/explorations/' + initial.id
+  await page.route('**' + base, route => route.fulfill({ json: initial }))
+  await page.route('**' + base + '/dialogues', route =>
+    route.fulfill({ status: 502, json: { detail: '模型输出连续两次校验失败' } }))
+  await page.goto('/?exploration=' + initial.id)
+  await page.locator('.dialogue-form input').fill('这条在什么条件下不成立？')
+  await page.getByRole('button', { name: '问这条' }).click()
+  await expect(page.locator('.dialogue-error')).toContainText('没有通过引用校验')
+  await expect(page.locator('.dialogue-form input')).toHaveValue('这条在什么条件下不成立？')
+  await expect(page.getByRole('button', { name: '用原问题重试' })).toBeVisible()
 })

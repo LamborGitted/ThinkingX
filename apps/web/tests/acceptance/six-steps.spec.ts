@@ -84,7 +84,7 @@ test('六步验收：输入 → 地图 → 来源 → 条件 → 追问 → 补�
   await test.step('5 就这条继续问', async () => {
     const form = page.locator('.dialogue-form')
     await form.locator('input').fill('这条材料能说明什么？')
-    await form.getByRole('button', { name: '提问' }).click()
+    await form.getByRole('button', { name: '问这条' }).click()
     const turn = page.locator('.dialogue-turn').first()
     await expect(turn).toBeVisible()
     await expect(turn.locator('.dialogue-reply')).toContainText('学习目标')
@@ -131,7 +131,7 @@ test('390px 窄屏：一轮不被裁切', async ({ page }) => {
 
   const form = page.locator('.dialogue-form')
   await form.locator('input').fill('这条材料能说明什么？')
-  await form.getByRole('button', { name: '提问' }).click()
+  await form.getByRole('button', { name: '问这条' }).click()
   await expect(page.locator('.dialogue-turn').first()).toBeVisible()
 
   const formBox = await form.boundingBox()

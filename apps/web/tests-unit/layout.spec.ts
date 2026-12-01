@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest'
+﻿import { describe, expect, it } from 'vitest'
 import {
   NODE_CENTER,
   NODE_GAP,
   canvasHeightFor,
+  clampZoom,
+  fitZoom,
   descendantsOf,
   edgePath,
   hiddenCountFor,
@@ -99,6 +101,26 @@ describe('fans', () => {
   })
 })
 
+describe('lanes', () => {
+  it('gives every edge in a shared fan its own corridor lane', () => {
+    const views = [
+      view('e1', 'q', 's1', 100, 100),
+      view('e2', 'q', 's2', 100, 200),
+      view('e3', 'q', 's3', 100, 300),
+    ]
+    const laid = spreadFans(views)
+    expect(new Set(laid.map(item => item.lane)).size).toBe(3)
+    expect(laid.every(item => Math.abs(item.lane) <= 6)).toBe(true)
+  })
+
+  it('shifts the corridor by the lane so parallel edges stop overlapping', () => {
+    const base: EdgeViewInput = { ...view('e1', 'q', 's1', 160, 200), lane: 0 }
+    const straight = edgePath(base, 1000, { w: 118, h: 39 }, { w: 118, h: 39 })
+    const shifted = edgePath({ ...base, lane: 6 }, 1000, { w: 118, h: 39 }, { w: 118, h: 39 })
+    expect(straight).not.toBe(shifted)
+  })
+})
+
 describe('edgePath', () => {
   const half = { w: 118, h: 39 }
 
@@ -189,3 +211,22 @@ describe('diffGraph', () => {
     expect(delta.addedNodeIds).toEqual([])
   })
 })
+
+describe('fit zoom', () => {
+  it('fits a tall stage by height and never zooms past 100%', () => {
+    expect(fitZoom(1000, 1400, 1000, 620)).toBe(0.42)
+    expect(fitZoom(1000, 300, 1000, 620)).toBe(0.97)
+  })
+
+  it('falls back to 100% when the viewport is not measurable', () => {
+    expect(fitZoom(0, 500, 800, 600)).toBe(1)
+    expect(fitZoom(800, 500, 0, 600)).toBe(1)
+  })
+
+  it('clamps manual zoom into the supported range', () => {
+    expect(clampZoom(0.1)).toBe(0.35)
+    expect(clampZoom(3)).toBe(1.6)
+    expect(clampZoom(1.234)).toBe(1.23)
+  })
+})
+
