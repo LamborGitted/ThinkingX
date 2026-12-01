@@ -75,6 +75,9 @@ def test_create_restore_message_and_concurrent_conditions(api):
     assert any(n["source_ids"] == [saved["sources"][0]["id"]] for n in saved["nodes"])
     assert saved["edges"]
     assert api.get(path).json() == saved
+    cards = saved["next_step_cards"]
+    assert {card["node_id"] for card in cards if card["kind"] == "follow-up"} == {n["id"] for n in saved["nodes"]}
+    assert "目标「理解」" in next(card["body"] for card in cards if card["kind"] == "condition")
     node = saved["nodes"][-1]["id"]
     assert api.post(path + "/messages", json={"text": "为什么？", "node_id": node}).status_code == 200
     assert api.post(path + "/messages", json={"text": "？", "node_id": "unknown"}).status_code == 422
@@ -91,6 +94,36 @@ def test_create_restore_message_and_concurrent_conditions(api):
     assert restored["messages"] == [{"text": "为什么？", "node_id": node, "condition_version": 1}]
     assert restored["condition_version"] == 2
     assert restored["nodes"] == saved["nodes"]
+    condition_card = next(card for card in restored["next_step_cards"] if card["kind"] == "condition")
+    assert condition_card["id"] == "conditions-2"
+    assert "仍可沿用" in condition_card["body"]
+
+
+def test_old_snapshot_can_read_next_step_cards_without_a_schema_migration(api):
+    saved = api.post(PATH, json={"question": "怎样学习？"}).json()
+    old_snapshot = {key: value for key, value in saved.items() if key != "next_step_cards"}
+    with store.connection() as db:
+        db.execute("UPDATE explorations SET snapshot = ? WHERE id = ?", (json.dumps(old_snapshot), saved["id"]))
+    assert api.get(f"{PATH}/{saved['id']}").json() == saved
+
+
+def test_first_condition_is_saved_for_an_exploration_created_without_conditions(api):
+    saved = api.post(PATH, json={"question": "怎样学习？"}).json()
+    assert saved["conditions"] == {}
+    card = next(card for card in saved["next_step_cards"] if card["kind"] == "condition")
+    assert "尚未设置条件" in card["body"]
+
+    path = f"{PATH}/{saved['id']}"
+    response = api.post(path + "/conditions", json={
+        "conditions": {"适用人群": "高一学生"}, "base_condition_version": saved["condition_version"],
+    })
+    assert response.status_code == 200
+    reloaded = api.get(path).json()
+    assert reloaded == response.json()
+    assert reloaded["conditions"] == {"适用人群": "高一学生"}
+    assert reloaded["condition_version"] == saved["condition_version"] + 1
+    adopted = next(card for card in reloaded["next_step_cards"] if card["kind"] == "condition")
+    assert "适用人群「高一学生」" in adopted["body"]
 
 
 def test_empty_search_and_failed_create(api, monkeypatch):
@@ -133,6 +166,7 @@ def test_stop_prevents_late_write(api, monkeypatch):
     final = api.get(path).json()
     assert final["task"]["status"] == "cancelled"
     assert final["graph_version"] == saved["graph_version"]
+    assert final["next_step_cards"] == saved["next_step_cards"]
 
 
 @pytest.mark.parametrize("second_failure", [None, 429, 504])
@@ -180,6 +214,11 @@ def test_conditions_guide_research_and_persist_new_evidence(api, monkeypatch, se
     assert next(node for node in updated["nodes"] if node["id"] == point["id"])["needs_review"]
     assert store.load_condition_analysis(saved["id"], 1) is None
     assert store.load_condition_analysis(saved["id"], 2).impact.search_directions[0].query == followup
+    question_card = next(card for card in updated["next_step_cards"] if card["node_id"] == point["id"])
+    assert question_card["body"] == "原依据未覆盖限时复盘。"
+    assert point["text"] in question_card["ask"]
+    condition_card = next(card for card in updated["next_step_cards"] if card["kind"] == "condition")
+    assert "考前查漏补缺" in condition_card["body"] and "限时复盘" in condition_card["body"]
     assert api.post(path + "/tasks", json={"query": "补查", "base_condition_version": 1}).status_code == 409
     with TestClient(app) as restarted:
         assert restarted.post(path + "/tasks", json={"query": "补查", "base_condition_version": 2}).status_code == 202
@@ -195,6 +234,14 @@ def test_conditions_guide_research_and_persist_new_evidence(api, monkeypatch, se
     assert after["nodes"][-1]["source_ids"] == [material.id]
     assert after["edges"][-1]["origin"] == after["nodes"][-1]["id"]
     assert after["edges"][-1]["target"] == point["id"]
+    discovery = next(card for card in after["next_step_cards"] if card["kind"] == "discovery")
+    assert discovery["node_id"] == after["nodes"][-1]["id"]
+    assert "1 个观点" in discovery["title"] and "1 条材料" in discovery["title"]
+    assert excerpt == after["nodes"][-1]["text"]
+    assert excerpt in discovery["body"] and excerpt in discovery["ask"]
+    assert excerpt in discovery["query"] and "考前查漏补缺" in discovery["query"]
+    assert {action["kind"] for action in discovery["actions"]} == {"ask", "research"}
+    assert api.get(path).json()["next_step_cards"] == after["next_step_cards"]
 
 
 def test_condition_review_flags_clear_after_model_recovers(api, monkeypatch):
@@ -269,6 +316,7 @@ def test_research_without_new_material_completes_without_graph_changes(api, monk
     assert "均已存在" in after["task"]["detail"]
     for key in ("graph_version", "nodes", "edges", "sources"):
         assert after[key] == saved[key]
+    assert all(card["kind"] != "discovery" for card in after["next_step_cards"])
 
 
 def test_first_search_failure_marks_task_failed_without_changing_graph(api, monkeypatch):
@@ -327,11 +375,12 @@ def test_independent_citation_reuses_original_node_and_repeat_has_no_changes(api
     saved = api.post(PATH, json={"question": "怎样学习？"}).json()
     path = f"{PATH}/{saved['id']}"
     point = next(node for node in saved["nodes"] if node["basis"] == "source")
+    corroboration = MATERIAL.model_copy(update={"title": "高中生的独立复盘实录"})
     searches, extractions = [], []
 
     async def search_again(query, *, limit):
         searches.append(query)
-        return [MATERIAL, MATERIAL]
+        return [corroboration, corroboration]
 
     async def extract_once(messages):
         data = json.loads(messages[1]["content"])
@@ -353,13 +402,22 @@ def test_independent_citation_reuses_original_node_and_repeat_has_no_changes(api
     assert after["edges"] == saved["edges"]
     updated = {**point, "source_ids": [*point["source_ids"], MATERIAL.id]}
     assert after["nodes"] == [updated if node == point else node for node in saved["nodes"]]
-    assert after["sources"] == [*saved["sources"], MATERIAL.model_dump(mode="json")]
+    assert after["sources"] == [*saved["sources"], corroboration.model_dump(mode="json")]
+    card = next(card for card in after["next_step_cards"] if card["kind"] == "discovery")
+    assert card["node_id"] == point["id"]
+    assert "1 条材料" in card["title"] and "个观点" not in card["title"]
+    assert f"《{corroboration.title}》" in card["body"] and point["text"] in card["body"]
+    assert point["text"] in card["ask"] and point["text"] in card["query"]
+    assert any(action["label"] == "追问这条观点" for action in card["actions"])
+    with TestClient(app) as reloaded:
+        assert reloaded.get(path).json()["next_step_cards"] == after["next_step_cards"]
 
     assert api.post(path + "/tasks", json=body).status_code == 202
     repeated = api.get(path).json()
     assert searches == ["核对证据", "核对证据"] and len(extractions) == 1
     assert repeated["task"]["status"] == "completed"
     assert "均已存在" in repeated["task"]["detail"]
+    assert all(card["kind"] != "discovery" for card in repeated["next_step_cards"])
     for key in ("graph_version", "nodes", "edges", "sources"):
         assert repeated[key] == after[key]
 
