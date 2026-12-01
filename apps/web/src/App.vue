@@ -11,7 +11,9 @@ import { ask as askDialogue, DialogueConflictError, DialogueRequestError, Dialog
 import { diffGraph } from './map/diff'
 import {
   canvasHeightFor,
+  clampZoom,
   edgePath as buildEdgePath,
+  fitZoom,
   hiddenCountFor,
   hiddenNodes,
   LAYER_ORDER,
@@ -113,6 +115,10 @@ const recentEdgeSet = computed(() => new Set(recentEdgeIds.value))
 const recentSourceSet = computed(() => new Set(recentSourceIds.value))
 let deltaTimer: number | undefined
 const zoom = ref(1)
+const canvasEl = ref<HTMLElement>()
+const panning = ref(false)
+let suppressCanvasClick = false
+let panOrigin: { x: number; y: number; left: number; top: number; moved: boolean } | null = null
 const collapsedIds = ref<Set<string>>(new Set())
 const dragOffsets = reactive(new Map<string, Point>())
 const stageSize = ref({ w: 800, h: 520 })
@@ -1237,8 +1243,103 @@ function highlightSource(sourceId: string) {
   })
 }
 
-function changeZoom(amount: number) {
-  zoom.value = Math.max(0.7, Math.min(1.6, Math.round((zoom.value + amount) * 100) / 100))
+function changeZoom(amount: number, anchor?: { x: number; y: number }) {
+  applyZoom(zoom.value + amount, anchor)
+}
+
+/** Zoom while keeping the point under the cursor (or the viewport centre) fixed. */
+function applyZoom(next: number, anchor?: { x: number; y: number }) {
+  const value = clampZoom(next)
+  if (value === zoom.value) return
+  const canvas = canvasEl.value
+  if (!canvas) {
+    zoom.value = value
+    return
+  }
+  const rect = canvas.getBoundingClientRect()
+  const point = anchor ?? { x: rect.width / 2, y: rect.height / 2 }
+  const contentX = (canvas.scrollLeft + point.x) / zoom.value
+  const contentY = (canvas.scrollTop + point.y) / zoom.value
+  zoom.value = value
+  void nextTick(() => {
+    canvas.scrollLeft = contentX * value - point.x
+    canvas.scrollTop = contentY * value - point.y
+  })
+}
+
+/** Fit the whole stage into the visible canvas, then centre it. */
+function fitMap() {
+  const canvas = canvasEl.value
+  if (!canvas) return
+  const baseW = canvas.clientWidth
+  const baseH = canvasHeight.value
+  const next = fitZoom(baseW, baseH, canvas.clientWidth, canvas.clientHeight)
+  applyZoom(next)
+  void nextTick(() => {
+    canvas.scrollLeft = Math.max(0, (canvas.scrollWidth - canvas.clientWidth) / 2)
+    canvas.scrollTop = Math.max(0, (canvas.scrollHeight - canvas.clientHeight) / 2)
+  })
+}
+
+function startPan(event: PointerEvent) {
+  if (event.button !== 0) return
+  const target = event.target as HTMLElement
+  if (target.closest('.map-node, button, a, input, textarea, .relation-hit')) return
+  const canvas = canvasEl.value
+  if (!canvas) return
+  panOrigin = { x: event.clientX, y: event.clientY, left: canvas.scrollLeft, top: canvas.scrollTop, moved: false }
+  panning.value = true
+  canvas.setPointerCapture(event.pointerId)
+}
+
+function movePan(event: PointerEvent) {
+  const canvas = canvasEl.value
+  if (!panOrigin || !canvas) return
+  const dx = event.clientX - panOrigin.x
+  const dy = event.clientY - panOrigin.y
+  if (!panOrigin.moved && Math.abs(dx) + Math.abs(dy) > 4) panOrigin.moved = true
+  canvas.scrollLeft = panOrigin.left - dx
+  canvas.scrollTop = panOrigin.top - dy
+}
+
+function endPan(event: PointerEvent) {
+  const canvas = canvasEl.value
+  if (panOrigin?.moved) suppressCanvasClick = true
+  panOrigin = null
+  panning.value = false
+  if (canvas?.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId)
+}
+
+function handleCanvasClick() {
+  if (suppressCanvasClick) {
+    suppressCanvasClick = false
+    return
+  }
+  selectedId.value = ''
+}
+
+function onCanvasWheel(event: WheelEvent) {
+  if (!event.ctrlKey && !event.metaKey) return
+  const canvas = canvasEl.value
+  if (!canvas) return
+  event.preventDefault()
+  const rect = canvas.getBoundingClientRect()
+  changeZoom(event.deltaY < 0 ? 0.1 : -0.1, { x: event.clientX - rect.left, y: event.clientY - rect.top })
+}
+
+function onCanvasKeydown(event: KeyboardEvent) {
+  const canvas = canvasEl.value
+  if (!canvas) return
+  const step = event.shiftKey ? 180 : 60
+  if (event.key === 'ArrowLeft') canvas.scrollLeft -= step
+  else if (event.key === 'ArrowRight') canvas.scrollLeft += step
+  else if (event.key === 'ArrowUp') canvas.scrollTop -= step
+  else if (event.key === 'ArrowDown') canvas.scrollTop += step
+  else if (event.key === '+' || event.key === '=') applyZoom(zoom.value + 0.1)
+  else if (event.key === '-') applyZoom(zoom.value - 0.1)
+  else if (event.key === '0') fitMap()
+  else return
+  event.preventDefault()
 }
 
 function toggleSelectedBranch() {
@@ -1576,7 +1677,7 @@ onBeforeUnmount(() => {
               <h1 id="map-title">认知地图</h1>
             </div>
             <div class="map-tools" aria-label="地图操作">
-              <button type="button" aria-label="缩小地图" title="缩小地图" :disabled="zoom <= 0.7" @click="changeZoom(-0.1)">
+              <button type="button" aria-label="缩小地图" title="缩小地图（Ctrl/⌘ + 滚轮）" :disabled="zoom <= 0.35" @click="changeZoom(-0.1)">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" /></svg>
               </button>
               <output class="zoom-level" aria-live="polite">{{ Math.round(zoom * 100) }}%</output>
@@ -1585,6 +1686,9 @@ onBeforeUnmount(() => {
               </button>
               <button type="button" aria-label="重置缩放" title="重置缩放" :disabled="zoom === 1" @click="zoom = 1">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 8A6 6 0 1 1 4 11M4.5 4.5V8H8" /></svg>
+              </button>
+              <button type="button" aria-label="适配全部节点" title="适配全部节点（0）" @click="fitMap">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8V4h4M12 4h4v4M16 12v4h-4M8 16H4v-4" /></svg>
               </button>
               <button type="button" aria-label="复位卡片位置" title="复位卡片位置" :disabled="!hasOffsets" @click="resetPositions">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.2" /><path d="M10 2.5v3M10 14.5v3M2.5 10h3M14.5 10h3" /></svg>
@@ -1638,8 +1742,21 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div v-else class="map-canvas" aria-label="可缩放、可拖动和展开的分层观点关系图">
-            <div ref="stageEl" class="map-stage" :style="{ zoom, height: `${canvasHeight}px` }" @click.self="selectedId = ''">
+          <div
+            v-else
+            ref="canvasEl"
+            class="map-canvas"
+            :class="{ 'is-panning': panning }"
+            tabindex="0"
+            aria-label="可缩放、可拖动和展开的分层观点关系图。方向键平移，0 适配，加减号缩放。"
+            @pointerdown="startPan"
+            @pointermove="movePan"
+            @pointerup="endPan"
+            @pointercancel="endPan"
+            @wheel="onCanvasWheel"
+            @keydown="onCanvasKeydown"
+          >
+            <div ref="stageEl" class="map-stage" :style="{ zoom, height: `${canvasHeight}px` }" @click.self="handleCanvasClick">
               <svg class="relations" :viewBox="`0 0 ${stageSize.w} ${stageSize.h}`" preserveAspectRatio="none" aria-hidden="true">
                 <defs>
                   <marker
@@ -2774,7 +2891,10 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .zoom-level { min-width: 34px; color: #aab2aa; text-align: center; font: 10px 'DM Mono', monospace; }
 .map-tools .branch-toggle { margin-left: 3px; color: #6ed4bc; }
 .map-tools .branch-toggle:disabled { color: #929b94; }
-.map-canvas { overflow: auto; overscroll-behavior: contain; scrollbar-color: #47504a #121716; scrollbar-width: thin; }
+.map-canvas { overflow: auto; overscroll-behavior: contain; scrollbar-color: #47504a #121716; scrollbar-width: thin; cursor: grab; }
+.map-canvas.is-panning { cursor: grabbing; user-select: none; }
+.map-canvas:focus-visible { outline: 2px solid #d1ff45; outline-offset: -2px; }
+.map-canvas:focus:not(:focus-visible) { outline: none; }
 .map-stage { position: relative; width: 100%; min-width: 640px; transform-origin: top left; }
 .map-node.node-user_input { transform: translate(-50%, -50%); padding-right: 13px; padding-left: 13px; text-align: left; }
 .map-node.node-user_input::before { right: auto; left: 0; transform: translate(-50%, -50%); }

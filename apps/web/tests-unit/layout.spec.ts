@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest'
+﻿import { describe, expect, it } from 'vitest'
 import {
   NODE_CENTER,
   NODE_GAP,
   canvasHeightFor,
+  clampZoom,
+  fitZoom,
   descendantsOf,
   edgePath,
   hiddenCountFor,
@@ -209,3 +211,22 @@ describe('diffGraph', () => {
     expect(delta.addedNodeIds).toEqual([])
   })
 })
+
+describe('fit zoom', () => {
+  it('fits a tall stage by height and never zooms past 100%', () => {
+    expect(fitZoom(1000, 1400, 1000, 620)).toBe(0.42)
+    expect(fitZoom(1000, 300, 1000, 620)).toBe(0.97)
+  })
+
+  it('falls back to 100% when the viewport is not measurable', () => {
+    expect(fitZoom(0, 500, 800, 600)).toBe(1)
+    expect(fitZoom(800, 500, 0, 600)).toBe(1)
+  })
+
+  it('clamps manual zoom into the supported range', () => {
+    expect(clampZoom(0.1)).toBe(0.35)
+    expect(clampZoom(3)).toBe(1.6)
+    expect(clampZoom(1.234)).toBe(1.23)
+  })
+})
+

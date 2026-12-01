@@ -37,6 +37,24 @@ export const STAGE_MIN_MOBILE = 420
 export const STAGE_FLOOR = 102
 export const LAYER_ORDER: Basis[] = ['user_input', 'source', 'inference']
 
+/** Smallest zoom we allow when fitting a large graph into the canvas. */
+export const FIT_MIN_ZOOM = 0.35
+export const MAX_ZOOM = 1.6
+
+export function clampZoom(value: number): number {
+  return Math.max(FIT_MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(value * 100) / 100))
+}
+
+/**
+ * Pick the zoom that shows the whole stage inside the canvas viewport.
+ * Never zooms in past 100%: a small graph should stay at its designed size.
+ */
+export function fitZoom(stageW: number, stageH: number, viewW: number, viewH: number, padding = 28): number {
+  if (!stageW || !stageH || !viewW || !viewH) return 1
+  const scale = Math.min((viewW - padding) / stageW, (viewH - padding) / stageH)
+  return Math.max(FIT_MIN_ZOOM, Math.min(1, Math.round(scale * 100) / 100))
+}
+
 export const layerXFor = (mobile: boolean): Record<Basis, number> =>
   mobile
     ? { user_input: 50, source: 50, inference: 50 }
