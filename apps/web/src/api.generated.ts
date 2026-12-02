@@ -195,6 +195,18 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** CardAction */
+        CardAction: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "ask" | "conditions" | "research";
+        };
         /** ChangeConditions */
         ChangeConditions: {
             /** Conditions */
@@ -292,6 +304,8 @@ export interface components {
             messages?: components["schemas"]["Message"][];
             /** Dialogues */
             dialogues?: components["schemas"]["DialogueTurn"][];
+            /** Next Step Cards */
+            next_step_cards?: components["schemas"]["NextStepCard"][] | null;
         };
         /** GraphPatch */
         GraphPatch: {
@@ -331,6 +345,30 @@ export interface components {
             node_id: string | null;
             /** Condition Version */
             condition_version: number;
+        };
+        /** NextStepCard */
+        NextStepCard: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "follow-up" | "condition" | "discovery";
+            /** Eyebrow */
+            eyebrow: string;
+            /** Title */
+            title: string;
+            /** Body */
+            body: string;
+            /** Actions */
+            actions: components["schemas"]["CardAction"][];
+            /** Node Id */
+            node_id?: string | null;
+            /** Ask */
+            ask?: string | null;
+            /** Query */
+            query?: string | null;
         };
         /** Node */
         Node: {

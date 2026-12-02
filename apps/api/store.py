@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from contracts.models import Exploration, WireModel
 from research.conditions import ConditionImpact
+from research.next_steps import build_next_step_cards
 
 
 class StoredConditionAnalysis(WireModel):
@@ -39,7 +40,11 @@ def read(db: sqlite3.Connection, exploration_id: str) -> Exploration:
     row = db.execute("SELECT snapshot FROM explorations WHERE id=?", (exploration_id,)).fetchone()
     if row is None:
         raise HTTPException(404, "未找到这次探索")
-    return Exploration.model_validate_json(row[0])
+    snapshot = Exploration.model_validate_json(row[0])
+    if snapshot.next_step_cards is None:
+        analysis = read_condition_analysis(db, exploration_id, snapshot.condition_version)
+        snapshot.next_step_cards = build_next_step_cards(snapshot, analysis.impact if analysis else None)
+    return snapshot
 
 
 def load(exploration_id: str) -> Exploration:
@@ -49,10 +54,16 @@ def load(exploration_id: str) -> Exploration:
 
 def load_condition_analysis(exploration_id: str, condition_version: int) -> StoredConditionAnalysis | None:
     with connection() as db:
-        row = db.execute(
-            "SELECT impact FROM condition_impacts WHERE exploration_id=? AND condition_version=?",
-            (exploration_id, condition_version),
-        ).fetchone()
+        return read_condition_analysis(db, exploration_id, condition_version)
+
+
+def read_condition_analysis(
+    db: sqlite3.Connection, exploration_id: str, condition_version: int,
+) -> StoredConditionAnalysis | None:
+    row = db.execute(
+        "SELECT impact FROM condition_impacts WHERE exploration_id=? AND condition_version=?",
+        (exploration_id, condition_version),
+    ).fetchone()
     if row is None:
         return None
     data = json.loads(row[0])

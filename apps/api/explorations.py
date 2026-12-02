@@ -17,6 +17,7 @@ from research.conditions import ConditionImpact, ReviewItem, analyze_condition_c
 from research.extract import ChatCompletionsModel, ExtractionError, extract_points
 from research.followup import ResearchCancelled, SupplementResearch
 from research.initial_map import build_initial_map
+from research.next_steps import build_next_step_cards, discovery_card
 from . import store
 from .sources.zhihu import ZhihuSearch
 
@@ -68,6 +69,7 @@ async def create(body: CreateExploration, http: Annotated[httpx.AsyncClient, Dep
         snapshot = await build_initial_map(uuid4().hex, question, sources, points, model, conditions=adopted)
     except ExtractionError as exc:
         raise HTTPException(502, str(exc)) from exc
+    snapshot.next_step_cards = build_next_step_cards(snapshot)
     store.save_new(snapshot)
     return snapshot
 
@@ -146,6 +148,7 @@ async def change_conditions(
         if snapshot.task and active(snapshot.task):
             snapshot.task.status = "cancelled"
             snapshot.task.detail = "条件已变化，请按新条件开始补查。"
+        snapshot.next_step_cards = build_next_step_cards(snapshot, impact)
 
     return store.update(exploration_id, change, analysis=analysis)
 
@@ -164,17 +167,19 @@ def submit_message(exploration_id: str, body: SubmitMessage) -> Exploration:
 
 def update_review_flags(
     snapshot: Exploration, review_ids: set[str], previous_review_ids: Collection[str] = (),
-) -> bool:
-    changed = False
+) -> set[str]:
+    changed = set()
     for node in snapshot.nodes:
         needs_review = node.id in review_ids or (node.needs_review and node.id not in previous_review_ids)
         if needs_review != node.needs_review:
             node.needs_review = needs_review
-            changed = True
+            changed.add(node.id)
     return changed
 
 
-def merge_research_patch(snapshot: Exploration, patch: GraphPatch) -> None:
+def merge_research_patch(
+    snapshot: Exploration, patch: GraphPatch, impact: ConditionImpact | None,
+) -> None:
     if not snapshot.task or (
         patch.exploration_id != snapshot.id or patch.task_id != snapshot.task.id
         or patch.condition_version != snapshot.condition_version or patch.base_graph_version != snapshot.graph_version
@@ -201,21 +206,26 @@ def merge_research_patch(snapshot: Exploration, patch: GraphPatch) -> None:
     ):
         raise ExtractionError("补查增量引用了无效的材料、观点或关系")
 
-    review_changed = update_review_flags(snapshot, review_ids)
-    citations_changed = False
+    updated_review_ids = update_review_flags(snapshot, review_ids)
+    added_citations: dict[str, list[str]] = {}
     for node in snapshot.nodes:
         additions = [source_id for source_id in dict.fromkeys(patch.attach_sources.get(node.id, []))
                      if source_id not in node.source_ids]
         if additions:
             node.source_ids.extend(additions)
-            citations_changed = True
+            added_citations[node.id] = additions
     snapshot.sources.extend(patch.add_sources)
     snapshot.nodes.extend(patch.add_nodes)
     snapshot.edges.extend(patch.add_edges)
-    if review_changed or citations_changed or patch.add_sources or patch.add_nodes or patch.add_edges:
+    if updated_review_ids or added_citations or patch.add_sources or patch.add_nodes or patch.add_edges:
         snapshot.graph_version += 1
     snapshot.task.status = "completed"
     snapshot.task.detail = patch.reason
+    cards = build_next_step_cards(snapshot, impact)
+    discovery = discovery_card(snapshot, patch, added_citations=added_citations, updated_review_ids=updated_review_ids)
+    if discovery:
+        cards.append(discovery)
+    snapshot.next_step_cards = cards
 
 
 async def research(exploration_id: str, task_id: str) -> None:
@@ -237,7 +247,8 @@ async def research(exploration_id: str, task_id: str) -> None:
                 return await model(messages)
 
             analysis = store.load_condition_analysis(exploration_id, snapshot.condition_version)
-            engine = SupplementResearch(call_model, impact=analysis.impact if analysis else None)
+            impact = analysis.impact if analysis else None
+            engine = SupplementResearch(call_model, impact=impact)
             patch = await engine.propose(
                 snapshot, snapshot.task, source_search(http), lambda: not current(store.load(exploration_id)),
             )
@@ -249,7 +260,7 @@ async def research(exploration_id: str, task_id: str) -> None:
                 latest.task.status = "failed"
                 latest.task.detail = "地图已更新，请重新补查。"
                 return
-            merge_research_patch(latest, patch)
+            merge_research_patch(latest, patch, impact)
 
         store.update(exploration_id, finish)
     except ResearchCancelled:
@@ -283,6 +294,9 @@ def start(exploration_id: str, body: StartResearch, background: BackgroundTasks)
                 return
             raise HTTPException(409, "请先停止当前任务")
         snapshot.task = Task(id=task_id, query=query, condition_version=snapshot.condition_version, status="running")
+        snapshot.next_step_cards = [
+            card for card in snapshot.next_step_cards or [] if card.kind != "discovery"
+        ]
 
     snapshot = store.update(exploration_id, change)
     if snapshot.task and snapshot.task.id == task_id:

@@ -104,6 +104,24 @@ class Task(WireModel):
     condition_version: int = Field(ge=1)
 
 
+class CardAction(WireModel):
+    id: str
+    label: str
+    kind: Literal["ask", "conditions", "research"]
+
+
+class NextStepCard(WireModel):
+    id: str
+    kind: Literal["follow-up", "condition", "discovery"]
+    eyebrow: str
+    title: str
+    body: str
+    actions: list[CardAction]
+    node_id: str | None = None
+    ask: str | None = None
+    query: str | None = None
+
+
 class Exploration(WireModel):
     id: str
     question: str
@@ -116,6 +134,7 @@ class Exploration(WireModel):
     task: Task | None
     messages: list[Message] = Field(default_factory=list)
     dialogues: list[DialogueTurn] = Field(default_factory=list)
+    next_step_cards: list[NextStepCard] | None = None
 
 
 class GraphPatch(WireModel):

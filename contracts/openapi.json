@@ -504,6 +504,35 @@
   },
   "components": {
     "schemas": {
+      "CardAction": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ask",
+              "conditions",
+              "research"
+            ],
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "kind"
+        ],
+        "title": "CardAction"
+      },
       "ChangeConditions": {
         "properties": {
           "conditions": {
@@ -776,6 +805,20 @@
             },
             "type": "array",
             "title": "Dialogues"
+          },
+          "next_step_cards": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/NextStepCard"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Step Cards"
           }
         },
         "additionalProperties": false,
@@ -914,6 +957,86 @@
           "condition_version"
         ],
         "title": "Message"
+      },
+      "NextStepCard": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "follow-up",
+              "condition",
+              "discovery"
+            ],
+            "title": "Kind"
+          },
+          "eyebrow": {
+            "type": "string",
+            "title": "Eyebrow"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/CardAction"
+            },
+            "type": "array",
+            "title": "Actions"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Id"
+          },
+          "ask": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ask"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "eyebrow",
+          "title",
+          "body",
+          "actions"
+        ],
+        "title": "NextStepCard"
       },
       "Node": {
         "properties": {

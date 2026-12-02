@@ -22,7 +22,7 @@ import {
   placeDesktop,
   spreadFans,
 } from './map/layout'
-import { buildNextStepCards, type CardAction, type NextStepCard as NextStepCardData } from './next-steps'
+import { buildFixtureNextStepCards, type CardAction, type NextStepCard as NextStepCardData } from './next-steps'
 
 gsap.registerPlugin(Draggable, InertiaPlugin)
 
@@ -152,8 +152,9 @@ function sourceTitle(sourceId: string): string {
 }
 const focusSources = computed(() => snapshot.value?.sources.filter(source => expandedNode.value?.source_ids.includes(source.id)) ?? [])
 const conditionKeys = computed(() => Object.keys(conditionDraft.value))
+const hasSavedConditions = computed(() => Object.keys(conditionBase.value?.conditions ?? {}).length > 0)
 const conditionDirty = computed(() =>
-  conditionKeys.value.some(key => conditionDraft.value[key].trim() !== conditionBase.value?.conditions[key]),
+  conditionKeys.value.some(key => conditionDraft.value[key].trim() !== (conditionBase.value?.conditions[key] ?? '')),
 )
 
 // Known teaching contexts. The contract keeps conditions as free key/value pairs,
@@ -666,38 +667,41 @@ watch(() => snapshot.value?.task?.status, (status, previous) => {
   if (status === 'failed' || status === 'cancelled') taskResult.value = null
 }, { immediate: true })
 
-// A08: three kinds of suggestion cards. The data source is a local sample until
-// B08 defines the card payload; the card component and action protocol are meant
-// to stay unchanged when the real fields arrive.
 const dismissedNextSteps = ref<string[]>([])
 const nextStepCards = computed<NextStepCardData[]>(() => {
-  if (!snapshot.value) return []
-  return buildNextStepCards({
-    snapshot: snapshot.value,
-    selected: selected.value ?? null,
-    delta: lastDelta.value,
-  }).filter(card => !dismissedNextSteps.value.includes(card.id))
+  const data = snapshot.value
+  if (!data) return []
+  const node = selected.value ?? data.nodes[0]
+  const cards = fixture
+    ? buildFixtureNextStepCards({ snapshot: data, selected: node ?? null, delta: lastDelta.value })
+    : data.next_step_cards ?? []
+  return cards.filter(card => !dismissedNextSteps.value.includes(card.id)
+    && (card.kind !== 'follow-up' || card.node_id === node?.id))
 })
 
 function dismissNextStep(id: string) {
   dismissedNextSteps.value = [...dismissedNextSteps.value, id]
 }
 
-function useCardAction(card: NextStepCardData, action: CardAction) {
+async function useCardAction(card: NextStepCardData, action: CardAction) {
   if (action.kind === 'ask') {
-    dialogueDraft.value = card.ask ?? card.title
-    nextTick(() => {
-      const input = document.querySelector<HTMLInputElement>('.dialogue-form input')
-      input?.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
-      input?.focus()
-    })
+    if (!card.ask || !card.node_id || !nodeById.value.has(card.node_id)) return
+    if (card.node_id !== selectedId.value) {
+      selectNode(card.node_id)
+      await nextTick()
+    }
+    dialogueDraft.value = card.ask
+    const input = dialogueFooterEl.value?.querySelector('input')
+    input?.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+    input?.focus()
     return
   }
   if (action.kind === 'conditions') {
     openConditions()
     return
   }
-  researchQuery.value = card.query ?? snapshot.value?.question ?? ''
+  if (!card.query) return
+  researchQuery.value = card.query
   nextTick(() => document.querySelector<HTMLInputElement>('[aria-label="补查问题"]')?.focus())
 }
 
@@ -1357,7 +1361,9 @@ async function openConditions(focusKey?: string, event?: MouseEvent) {
   if (!snapshot.value) return
   if (expandedId.value) await closeFocus(true)
   conditionBase.value = snapshot.value
-  conditionDraft.value = { ...snapshot.value.conditions }
+  conditionDraft.value = hasSavedConditions.value
+    ? { ...conditionBase.value.conditions }
+    : { 学习目标: '', 适用人群: '', 使用方式: '' }
   conflictingFields.value = []
   conditionError.value = ''
   const trigger = event?.currentTarget
@@ -1367,7 +1373,8 @@ async function openConditions(focusKey?: string, event?: MouseEvent) {
   conditionSheetOpen.value = true
   document.body.style.overflow = 'hidden'
   await nextTick()
-  const target = focusKey ? document.getElementById(`condition-${focusKey}`) : null
+  const field = focusKey ?? (hasSavedConditions.value ? undefined : conditionKeys.value[0])
+  const target = field ? document.getElementById(`condition-${field}`) : null
   if (target instanceof HTMLElement) target.focus()
   else conditionSheetEl.value?.focus({ preventScroll: true })
 }
@@ -1384,13 +1391,19 @@ async function submitConditionsDraft() {
   const current = conditionBase.value
   if (!current || submittingConditions.value || !conditionDirty.value) return
 
-  const emptyKey = conditionKeys.value.find(key => !conditionDraft.value[key].trim())
+  const emptyKey = conditionKeys.value.find(key =>
+    Object.hasOwn(current.conditions, key) && !conditionDraft.value[key].trim(),
+  )
   if (emptyKey) {
     conditionError.value = `「${emptyKey}」不能为空。`
     document.getElementById(`condition-${emptyKey}`)?.focus()
     return
   }
-  const next = Object.fromEntries(conditionKeys.value.map(key => [key, conditionDraft.value[key].trim()]))
+  const next = Object.fromEntries(
+    Object.entries(conditionDraft.value)
+      .map(([key, value]) => [key, value.trim()] as const)
+      .filter(([, value]) => value),
+  )
 
   submittingConditions.value = true
   conditionError.value = ''
@@ -1972,7 +1985,6 @@ onBeforeUnmount(() => {
       <section v-if="snapshot && nextStepCards.length" class="next-steps" aria-labelledby="next-steps-title">
         <div class="next-steps-heading">
           <h2 id="next-steps-title">下一步</h2>
-          <span>来自当前地图的 {{ nextStepCards.length }} 条建议 · 样例卡片，等 B08 接口替换</span>
         </div>
         <div class="next-steps-rail">
           <NextStepCard
@@ -2189,7 +2201,11 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <p class="condition-hint">可以直接输入，也可以从常见选项里挑。提交后以服务端采用的条件版本为准。</p>
+            <p class="condition-hint">
+              {{ hasSavedConditions
+                ? '可以直接输入，也可以从常见选项里挑。提交后以服务端采用的条件版本为准。'
+                : '任选一项填写，留空的条件不会提交。' }}
+            </p>
             <p v-if="conditionError" class="condition-error" role="alert">{{ conditionError }}</p>
 
             <footer class="condition-foot">
