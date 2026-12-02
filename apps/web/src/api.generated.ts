@@ -89,6 +89,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/explorations/{exploration_id}/tasks/proactive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Proactive */
+        post: operations["start_proactive_api_v1_explorations__exploration_id__tasks_proactive_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/explorations/{exploration_id}/tasks/proactive/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Proactive Status */
+        get: operations["proactive_status_api_v1_explorations__exploration_id__tasks_proactive__request_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/explorations/{exploration_id}/tasks/{task_id}/stop": {
         parameters: {
             query?: never;
@@ -391,6 +425,12 @@ export interface components {
             /** Needs Review */
             needs_review: boolean;
         };
+        /** ProactiveResearchStatus */
+        ProactiveResearchStatus: {
+            /** Accepted */
+            accepted: boolean;
+            exploration: components["schemas"]["Exploration"];
+        };
         /** Source */
         Source: {
             /** Id */
@@ -413,6 +453,15 @@ export interface components {
              * @enum {string}
              */
             text_scope: "excerpt" | "full_text";
+        };
+        /** StartProactiveResearch */
+        StartProactiveResearch: {
+            /** Request Id */
+            request_id: string;
+            /** Base Condition Version */
+            base_condition_version: number;
+            /** Base Graph Version */
+            base_graph_version: number;
         };
         /** StartResearch */
         StartResearch: {
@@ -454,6 +503,8 @@ export interface components {
             status: "queued" | "running" | "completed" | "cancelled" | "failed";
             /** Condition Version */
             condition_version: number;
+            /** Trigger */
+            trigger?: "proactive" | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -568,6 +619,7 @@ export interface operations {
             /** @description 条件或地图版本已更新，请读取最新快照后重试。 */
             409: {
                 headers: {
+                    /** @description 仅在条件或地图版本冲突时返回。 */
                     "X-Prism-Conflict"?: "condition_version" | "graph_version";
                     [name: string]: unknown;
                 };
@@ -643,6 +695,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Exploration"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_proactive_api_v1_explorations__exploration_id__tasks_proactive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                exploration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartProactiveResearch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Exploration"];
+                };
+            };
+            /** @description 条件或地图版本冲突，或已有手动补查任务。 */
+            409: {
+                headers: {
+                    /** @description 仅在条件或地图版本冲突时返回。 */
+                    "X-Prism-Conflict"?: "condition_version" | "graph_version";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    proactive_status_api_v1_explorations__exploration_id__tasks_proactive__request_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                exploration_id: string;
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProactiveResearchStatus"];
                 };
             };
             /** @description Validation Error */

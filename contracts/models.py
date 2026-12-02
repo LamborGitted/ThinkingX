@@ -102,6 +102,7 @@ class Task(WireModel):
     detail: str | None = None
     status: Literal["queued", "running", "completed", "cancelled", "failed"]
     condition_version: int = Field(ge=1)
+    trigger: Literal["proactive"] | None = None
 
 
 class CardAction(WireModel):
@@ -168,3 +169,17 @@ class SubmitMessage(WireModel):
 class StartResearch(WireModel):
     query: str = Field(min_length=1, max_length=2000)
     base_condition_version: int = Field(ge=1)
+
+
+ProactiveRequestId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
+
+
+class StartProactiveResearch(WireModel):
+    request_id: ProactiveRequestId
+    base_condition_version: int = Field(ge=1)
+    base_graph_version: int = Field(ge=1)
+
+
+class ProactiveResearchStatus(WireModel):
+    accepted: bool
+    exploration: Exploration

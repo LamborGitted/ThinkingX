@@ -48,6 +48,19 @@ def check_cancelled(cancelled: Callable[[], bool]) -> None:
         raise ResearchCancelled
 
 
+def plan_proactive_query(snapshot: Exploration, impact: ConditionImpact | None) -> str:
+    if impact and impact.search_directions:
+        return " ".join(impact.search_directions[0].query.split())
+
+    point = next(
+        (node for node in snapshot.nodes if node.kind != "question" and node.needs_review and node.text.strip()),
+        None,
+    )
+    subject = " ".join((point.text if point else snapshot.question).split())[:140]
+    scope = " ".join(" ".join(snapshot.conditions.values()).split())[:100]
+    return " ".join(part for part in (subject, scope, "适用范围 佐证") if part)
+
+
 async def search_new_sources(
     search: SourceSearch,
     queries: list[str],
