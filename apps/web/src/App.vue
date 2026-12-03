@@ -186,12 +186,13 @@ function measureTour(): void {
   tourPlacement.value = roomRight >= 372 ? 'right' : roomLeft >= 372 ? 'left' : 'bottom'
 }
 
-function openTour(reset = false): void {
+function openTour(): void {
   if (!snapshot.value || tourOpen.value) return
   closeConditions()
   if (expandedId.value) void closeFocus()
   tourReturnFocus = (document.activeElement as HTMLElement | null) ?? tourEntryEl.value ?? null
-  tourIndex.value = reset ? 0 : tourStore.readStep()
+  tourIndex.value = 0
+  tourStore.writeStep(0)
   tourStore.writeStep(tourIndex.value)
   bubbleOpen.value = false
   tourOpen.value = true
@@ -204,6 +205,7 @@ function openTour(reset = false): void {
 
 function finishTour(): void {
   tourStore.markDone('done')
+  tourStore.writeStep(0)
   tourOpen.value = false
   document.body.style.overflow = ''
   void nextTick(() => {
@@ -257,7 +259,7 @@ function maybeStartTour(): void {
   if (tourBootHandled || !snapshot.value) return
   tourBootHandled = true
   if (shouldOpenFromUrl(window.location.search)) {
-    openTour(true)
+    openTour()
     return
   }
   if (tourStore.shouldShowBubble()) {
@@ -1741,20 +1743,22 @@ onBeforeUnmount(() => {
         </span>
         <span>Prism <small>认知棱镜</small></span>
       </a>
-      <div class="workspace-context">
-        <span class="context-dot"></span>
-        <span>探索工作区</span>
-        <span class="context-separator">/</span>
-        <span>{{ fixture ? '离线样例' : '知乎研究' }}</span>
+      <div class="topbar-actions">
+        <div class="workspace-context">
+          <span class="context-dot"></span>
+          <span>探索工作区</span>
+          <span class="context-separator">/</span>
+          <span>{{ fixture ? '离线样例' : '知乎研究' }}</span>
+        </div>
+        <button ref="tourEntryEl" class="quiet-button tour-entry" type="button" :disabled="!snapshot" @click="openTour()">怎么用</button>
+        <button class="quiet-button" type="button" v-if="snapshot" :disabled="loading || busy || submittingConditions" @click="load()">重新载入</button>
       </div>
-      <button ref="tourEntryEl" class="quiet-button tour-entry" type="button" :disabled="!snapshot" @click="openTour(true)">怎么用</button>
-      <button class="quiet-button" type="button" v-if="snapshot" :disabled="loading || busy || submittingConditions" @click="load()">重新载入</button>
     </header>
 
     <div v-if="bubbleOpen" class="tour-bubble" role="status">
       <p>第一次来？点这里看 30 秒说明。</p>
       <div class="tour-bubble-actions">
-        <button type="button" class="primary-button" @click="openTour(true)">看导览</button>
+        <button type="button" class="primary-button" @click="openTour()">看导览</button>
         <button type="button" class="quiet-button" @click="dismissBubble">知道了</button>
       </div>
     </div>
@@ -2470,6 +2474,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid 
 .prism-ray-inference { stroke: var(--inference); }
 .prism-ray-question { stroke: var(--question); }
 .workspace-context { display: flex; align-items: center; gap: 9px; color: #52675d; font-size: 13px; }
+.topbar-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .context-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--source); }
 .context-separator { color: #9aa79f; }
 .quiet-button { padding: 7px 10px; background: transparent; border: 1px solid transparent; border-radius: 4px; color: #53685e; cursor: pointer; }

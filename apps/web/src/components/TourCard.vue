@@ -60,7 +60,7 @@ const isLast = computed(() => props.index >= props.total - 1)
       tabindex="-1"
     >
       <header class="tour-head">
-        <span class="tour-progress">第 {{ index + 1 }} / {{ total }} 步</span>
+        <span class="tour-progress" aria-live="polite">第 {{ index + 1 }} / {{ total }} 步</span>
         <button type="button" class="tour-close" aria-label="跳过导览" @click="emit('close')">跳过</button>
       </header>
       <h2 id="tour-title" class="tour-title">{{ step.title }}</h2>
