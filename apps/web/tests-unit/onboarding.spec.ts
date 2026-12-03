@@ -4,6 +4,7 @@ import {
   createTourStore,
   TOUR_KEYS,
   shouldOpenFromUrl,
+  shouldResetFromUrl,
   TOUR_STEPS,
   type StorageLike,
 } from '../src/onboarding'
@@ -21,13 +22,13 @@ function memoryStorage(): StorageLike & { data: Map<string, string> } {
 
 describe('tour steps', () => {
   it('keeps five steps in reading order', () => {
-    expect(TOUR_STEPS.map(step => step.id)).toEqual(['map', 'detail', 'research', 'own-question', 'top'])
+    expect(TOUR_STEPS.map(step => step.id)).toEqual(['top', 'map', 'detail', 'research', 'own-question'])
     expect(TOUR_STEPS.map(step => step.anchor)).toEqual([
+      '[data-tour="top"]',
       '[data-tour="map"]',
       '[data-tour="detail"]',
       '[data-tour="research"]',
       null,
-      '[data-tour="top"]',
     ])
   })
 
@@ -113,5 +114,12 @@ describe('tour url flag', () => {
     expect(shouldOpenFromUrl('?exploration=x&tour=1')).toBe(true)
     expect(shouldOpenFromUrl('?tour=0')).toBe(false)
     expect(shouldOpenFromUrl('')).toBe(false)
+  })
+
+  it('resets onboarding only for first=1', () => {
+    expect(shouldResetFromUrl('?first=1')).toBe(true)
+    expect(shouldResetFromUrl('?exploration=x&first=1')).toBe(true)
+    expect(shouldResetFromUrl('?first=0')).toBe(false)
+    expect(shouldResetFromUrl('')).toBe(false)
   })
 })

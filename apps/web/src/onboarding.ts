@@ -18,6 +18,12 @@ export interface TourStep {
 
 export const TOUR_STEPS: readonly TourStep[] = [
   {
+    id: 'top',
+    anchor: '[data-tour="top"]',
+    title: '最上面这一排',
+    body: '左边写你的问题，右边是当前条件；「打开样例」随时载入离线样例，「重新载入」同步服务端最新地图，右上角「怎么用」可以重看这五步。',
+  },
+  {
     id: 'map',
     anchor: '[data-tour="map"]',
     title: '三层地图',
@@ -38,15 +44,8 @@ export const TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'own-question',
     anchor: null,
-    title: '轮到你',
-    body: '输入一个你真正关心的问题，系统会检索知乎材料并生成一张自己的地图。开始之前，先认清最上面这一排。',
-    primary: '下一步',
-  },
-  {
-    id: 'top',
-    anchor: '[data-tour="top"]',
-    title: '最上面这一排',
-    body: '左边写你的问题，右边是当前条件；「打开样例」随时载入离线样例，「重新载入」同步服务端最新地图，右上角「怎么用」可以重看这五步。',
+    title: '你试试',
+    body: '现在轮到你：输入一个你真正关心的问题，系统会检索知乎材料并生成一张自己的地图。不急，先看样例也可以。',
     primary: '用我的问题开始',
     secondary: '先看样例',
   },
@@ -126,6 +125,14 @@ export function shouldOpenFromUrl(search: string): boolean {
   try {
     const params = new URLSearchParams(search)
     return params.get('tour') === '1'
+  } catch {
+    return false
+  }
+}
+
+export function shouldResetFromUrl(search: string): boolean {
+  try {
+    return new URLSearchParams(search).get('first') === '1'
   } catch {
     return false
   }

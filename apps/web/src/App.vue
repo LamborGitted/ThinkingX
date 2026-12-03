@@ -24,7 +24,7 @@ import {
   spreadFans,
 } from './map/layout'
 import { buildFixtureNextStepCards, type CardAction, type NextStepCard as NextStepCardData } from './next-steps'
-import { createTourStore, shouldOpenFromUrl, TOUR_STEPS, type TourOutcome, type TourRect, type TourStep } from './onboarding'
+import { createTourStore, shouldOpenFromUrl, shouldResetFromUrl, TOUR_STEPS, type TourOutcome, type TourRect, type TourStep } from './onboarding'
 
 gsap.registerPlugin(Draggable, InertiaPlugin)
 
@@ -264,6 +264,14 @@ function dismissBubble(): void {
 function maybeStartTour(): void {
   if (tourBootHandled || !snapshot.value) return
   tourBootHandled = true
+  if (shouldResetFromUrl(window.location.search)) {
+    tourStore.reset()
+    bubbleOpen.value = true
+    tourStore.markBubbleSeen()
+    window.clearTimeout(bubbleTimer)
+    bubbleTimer = window.setTimeout(() => { bubbleOpen.value = false }, 3000)
+    return
+  }
   if (shouldOpenFromUrl(window.location.search)) {
     openTour()
     return
@@ -3880,30 +3888,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 @media (prefers-reduced-motion: reduce) {
   .tour-hole { transition: none; }
 }
-
-/* Final onboarding step: a quieter, more deliberate hand-off. */
-.tour-card.is-final {
-  border-color: #d1ff45;
-  box-shadow: 0 0 0 1px #d1ff45, 0 26px 64px rgba(2, 5, 4, .58);
-  background: linear-gradient(180deg, #171f18 0%, #131716 100%);
-}
-.tour-card.is-final::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: 2px;
-  background: linear-gradient(90deg, #d1ff45 0%, rgba(209, 255, 69, .12) 60%, transparent 100%);
-}
-.tour-card.is-final .tour-progress { color: #d1ff45; }
-.tour-card.is-final .tour-title { font-size: 23px; letter-spacing: -.01em; }
-.tour-final-mark { margin-right: 8px; font-size: 11px; color: #d1ff45; vertical-align: 2px; }
-.tour-card.is-final .tour-body { color: #cfd8d1; }
-.tour-card.is-final .tour-next {
-  padding: 10px 18px;
-  font-size: 14px;
-  box-shadow: 0 10px 26px rgba(209, 255, 69, .16);
-}
-.tour-card.is-final .tour-dot.is-current { background: #d1ff45; }
 
 /* After the tour: send the eye back to the question box. */
 .question-editor.is-tour-target .question-form {
