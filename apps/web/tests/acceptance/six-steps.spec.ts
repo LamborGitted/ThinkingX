@@ -21,6 +21,11 @@ async function shot(page: Page, name: string) {
   await page.screenshot({ path: `${shotsDir}${name}.png`, fullPage: true })
 }
 
+test.beforeEach(async ({ page }) => {
+  // 验收基线按「回访用户」截图：标掉首访气泡，避免它挡住标题区。
+  await page.addInitScript(() => localStorage.setItem('prism.tour.bubble:v1', '1'))
+})
+
 test('六步验收：输入 → 地图 → 来源 → 条件 → 追问 → 补查增量', async ({ page }) => {
   await page.route('https://fonts.googleapis.com/**', route => route.abort())
 
