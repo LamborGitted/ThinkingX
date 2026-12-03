@@ -25,6 +25,8 @@ test('六步验收：输入 → 地图 → 来源 → 条件 → 追问 → 补�
   await page.route('https://fonts.googleapis.com/**', route => route.abort())
 
   await test.step('1 输入问题', async () => {
+    // 验收基线按「回访用户」截图：标掉首访气泡，避免它挡住标题区。
+    await page.addInitScript(() => localStorage.setItem('prism.tour.bubble:v1', '1'))
     await page.goto('/')
     const input = page.locator('.question-form input')
     await expect(input).toHaveValue('高中生如何使用 AI 辅助学习？')

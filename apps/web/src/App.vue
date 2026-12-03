@@ -6,6 +6,7 @@ import { InertiaPlugin } from 'gsap/InertiaPlugin'
 import type { components } from './api.generated'
 import SourceCard from './components/SourceCard.vue'
 import NextStepCard from './components/NextStepCard.vue'
+import TourCard from './components/TourCard.vue'
 import { ConditionConflictError, ConditionRequestError, submitConditions as submitConditionChange } from './condition-service'
 import { ask as askDialogue, DialogueConflictError, DialogueRequestError, DialogueUnavailableError } from './dialogue-service'
 import { diffGraph } from './map/diff'
@@ -23,6 +24,7 @@ import {
   spreadFans,
 } from './map/layout'
 import { buildFixtureNextStepCards, type CardAction, type NextStepCard as NextStepCardData } from './next-steps'
+import { createTourStore, shouldOpenFromUrl, TOUR_STEPS, type TourOutcome, type TourRect, type TourStep } from './onboarding'
 
 gsap.registerPlugin(Draggable, InertiaPlugin)
 
@@ -125,6 +127,147 @@ const stageSize = ref({ w: 800, h: 520 })
 const stageEl = ref<HTMLElement>()
 const focusCardEl = ref<HTMLElement>()
 const viewportWidth = ref(window.innerWidth)
+
+const tourStore = createTourStore(window.localStorage)
+const tourOpen = ref(false)
+const tourIndex = ref(0)
+const tourRect = ref<TourRect | null>(null)
+const tourPlacement = ref<'right' | 'left' | 'bottom' | 'center'>('center')
+const bubbleOpen = ref(false)
+const tourLayerEl = ref<HTMLElement>()
+const tourEntryEl = ref<HTMLElement>()
+let tourReturnFocus: HTMLElement | null = null
+let bubbleTimer: number | undefined
+let tourBootHandled = false
+
+const tourStep = computed(() => TOUR_STEPS[tourIndex.value])
+const tourTotal = TOUR_STEPS.length
+
+function tourIsMobile(): boolean {
+  return window.matchMedia('(max-width: 700px)').matches
+}
+
+function measureTour(): void {
+  const step = tourStep.value
+  if (!step.anchor) {
+    tourRect.value = null
+    tourPlacement.value = 'center'
+    return
+  }
+  const element = document.querySelector<HTMLElement>(step.anchor)
+  if (!element) {
+    tourRect.value = null
+    tourPlacement.value = 'center'
+    return
+  }
+  const before = element.getBoundingClientRect()
+  if (before.top < 48 || before.bottom > window.innerHeight - 16) {
+    element.scrollIntoView({ block: 'center', behavior: 'auto' })
+  }
+  const box = element.getBoundingClientRect()
+  const left = Math.max(0, box.x)
+  const top = Math.max(0, box.y)
+  const right = Math.min(window.innerWidth, box.right)
+  const bottom = Math.min(window.innerHeight, box.bottom)
+  const mobile = tourIsMobile()
+  const rect = {
+    x: left,
+    y: top,
+    w: Math.max(0, right - left),
+    h: Math.max(0, mobile ? Math.min(bottom, window.innerHeight - 286) - top : bottom - top),
+  }
+  tourRect.value = rect
+  if (mobile) {
+    tourPlacement.value = 'bottom'
+    return
+  }
+  const roomRight = window.innerWidth - (rect.x + rect.w)
+  const roomLeft = rect.x
+  tourPlacement.value = roomRight >= 372 ? 'right' : roomLeft >= 372 ? 'left' : 'bottom'
+}
+
+function openTour(reset = false): void {
+  if (!snapshot.value || tourOpen.value) return
+  closeConditions()
+  if (expandedId.value) void closeFocus()
+  tourReturnFocus = (document.activeElement as HTMLElement | null) ?? tourEntryEl.value ?? null
+  tourIndex.value = reset ? 0 : tourStore.readStep()
+  tourStore.writeStep(tourIndex.value)
+  bubbleOpen.value = false
+  tourOpen.value = true
+  document.body.style.overflow = 'hidden'
+  void nextTick(() => {
+    measureTour()
+    tourLayerEl.value?.querySelector<HTMLElement>('.tour-next')?.focus()
+  })
+}
+
+function finishTour(): void {
+  tourStore.markDone('done')
+  tourOpen.value = false
+  document.body.style.overflow = ''
+  void nextTick(() => {
+    const input = document.querySelector<HTMLInputElement>('#question')
+    input?.focus({ preventScroll: true })
+    input?.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  })
+}
+
+function closeTour(outcome: TourOutcome = 'skipped'): void {
+  if (!tourOpen.value) return
+  tourStore.markDone(outcome)
+  tourOpen.value = false
+  document.body.style.overflow = ''
+  const back = tourReturnFocus ?? tourEntryEl.value
+  back?.focus({ preventScroll: true })
+}
+
+function nextTour(): void {
+  if (tourIndex.value >= tourTotal - 1) {
+    if (tourStep.value.id === 'own-question') finishTour()
+    else closeTour('done')
+    return
+  }
+  tourIndex.value += 1
+  tourStore.writeStep(tourIndex.value)
+  void nextTick(measureTour)
+}
+
+function prevTour(): void {
+  if (tourIndex.value === 0) return
+  tourIndex.value -= 1
+  tourStore.writeStep(tourIndex.value)
+  void nextTick(measureTour)
+}
+
+function jumpTour(index: number): void {
+  if (!tourOpen.value) return
+  tourIndex.value = Math.max(0, Math.min(tourTotal - 1, index))
+  tourStore.writeStep(tourIndex.value)
+  void nextTick(measureTour)
+}
+
+function dismissBubble(): void {
+  bubbleOpen.value = false
+  tourStore.markBubbleSeen()
+  window.clearTimeout(bubbleTimer)
+}
+
+function maybeStartTour(): void {
+  if (tourBootHandled || !snapshot.value) return
+  tourBootHandled = true
+  if (shouldOpenFromUrl(window.location.search)) {
+    openTour(true)
+    return
+  }
+  if (tourStore.shouldShowBubble()) {
+    bubbleOpen.value = true
+    tourStore.markBubbleSeen()
+    window.clearTimeout(bubbleTimer)
+    bubbleTimer = window.setTimeout(() => { bubbleOpen.value = false }, 3000)
+  }
+}
+
 
 const shellEls = new Map<string, HTMLElement>()
 let draggables: Draggable[] = []
@@ -1499,6 +1642,10 @@ function trapTabIn(event: KeyboardEvent, root: HTMLElement | undefined) {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Tab') {
+    if (tourOpen.value) {
+      trapTabIn(event, tourLayerEl.value)
+      return
+    }
     if (conditionSheetOpen.value) {
       trapTabIn(event, conditionSheetEl.value)
       return
@@ -1509,6 +1656,11 @@ function onKeydown(event: KeyboardEvent) {
     return
   }
   if (event.key !== 'Escape') return
+  if (tourOpen.value) {
+    event.preventDefault()
+    closeTour('skipped')
+    return
+  }
   if (conditionSheetOpen.value) {
     event.preventDefault()
     if (!submittingConditions.value) closeConditions()
@@ -1534,9 +1686,14 @@ watch(canvasHeight, () => {
   void nextTick(updateStageSize)
 })
 
+watch(snapshot, value => {
+  if (value) void nextTick(maybeStartTour)
+})
+
 onMounted(() => {
   void load()
   window.addEventListener('resize', updateViewportWidth)
+  window.addEventListener('resize', measureTour)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('online', handleOnline)
   window.addEventListener('offline', handleOffline)
@@ -1552,6 +1709,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateViewportWidth)
+  window.removeEventListener('resize', measureTour)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('online', handleOnline)
   window.removeEventListener('offline', handleOffline)
@@ -1567,6 +1725,7 @@ onBeforeUnmount(() => {
   window.clearTimeout(highlightTimer)
   window.clearInterval(taskTicker)
   taskTicker = undefined
+  window.clearTimeout(bubbleTimer)
 })
 </script>
 
@@ -1588,8 +1747,17 @@ onBeforeUnmount(() => {
         <span class="context-separator">/</span>
         <span>{{ fixture ? '离线样例' : '知乎研究' }}</span>
       </div>
+      <button ref="tourEntryEl" class="quiet-button tour-entry" type="button" :disabled="!snapshot" @click="openTour(true)">怎么用</button>
       <button class="quiet-button" type="button" v-if="snapshot" :disabled="loading || busy || submittingConditions" @click="load()">重新载入</button>
     </header>
+
+    <div v-if="bubbleOpen" class="tour-bubble" role="status">
+      <p>第一次来？点这里看 30 秒说明。</p>
+      <div class="tour-bubble-actions">
+        <button type="button" class="primary-button" @click="openTour(true)">看导览</button>
+        <button type="button" class="quiet-button" @click="dismissBubble">知道了</button>
+      </div>
+    </div>
 
     <div v-if="!loading && (syncNotice || offline)" class="connection-banner" role="status" aria-live="polite">
       <span class="connection-dot" :class="{ 'is-offline': offline }" aria-hidden="true"></span>
@@ -1684,7 +1852,7 @@ onBeforeUnmount(() => {
 
       <template v-if="snapshot">
       <section id="workspace" class="workspace-grid" aria-label="观点探索工作区">
-        <section class="map-panel" aria-labelledby="map-title">
+        <section class="map-panel" data-tour="map" aria-labelledby="map-title">
           <header class="panel-heading map-heading">
             <div>
               <h1 id="map-title">认知地图</h1>
@@ -1874,7 +2042,7 @@ onBeforeUnmount(() => {
           </footer>
         </section>
 
-        <aside v-if="selected" class="detail-panel" aria-live="polite">
+        <aside v-if="selected" class="detail-panel" data-tour="detail" aria-live="polite">
           <div ref="detailScrollEl" class="detail-scroll">
           <header class="panel-heading detail-heading">
             <div>
@@ -2018,7 +2186,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <aside class="task-panel" aria-label="研究任务">
+        <aside class="task-panel" data-tour="research" aria-label="研究任务">
           <div class="bottom-title">
             <strong>发起补查</strong>
             <span class="task-query">{{ snapshot.task?.query ?? '暂无进行中的研究' }}</span>
@@ -2219,6 +2387,18 @@ onBeforeUnmount(() => {
         </section>
       </div>
     </Teleport>
+    <div v-if="tourOpen" ref="tourLayerEl" class="tour-wrap">
+      <TourCard
+        :step="tourStep"
+        :index="tourIndex"
+        :total="tourTotal"
+        :rect="tourRect"
+        :placement="tourPlacement"
+        @prev="prevTour"
+        @next="nextTour"
+        @close="closeTour()"
+      />
+    </div>
   </main>
 </template>
 
@@ -3643,4 +3823,39 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .node-round { display: inline-block; margin-right: 6px; padding: 0 4px; border: 1px solid #3d4a45; background: #101313; color: #9fb4c7; font-size: 10px; letter-spacing: .04em; }
 .round-tool { width: auto !important; padding: 0 8px !important; font-size: 11.5px !important; color: #9fb4c7 !important; }
 .round-tool:hover:not(:disabled) { color: #d1ff45 !important; border-color: #d1ff45 !important; }
+/* A11: first-run tour, entry button and one-time bubble. */
+.tour-entry { white-space: nowrap; }
+.tour-bubble { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 55; width: 264px; padding: 12px 14px; border: 1px solid #d1ff45; background: #151a18; box-shadow: 4px 4px 0 rgba(209, 255, 69, .18); }
+.tour-bubble p { margin: 0 0 10px; font-size: 12.5px; line-height: 1.7; color: #c9d1c7; }
+.tour-bubble-actions { display: flex; gap: 8px; }
+.tour-bubble-actions .primary-button { padding: 5px 10px; font-size: 12px; }
+.tour-bubble-actions .quiet-button { padding: 5px 10px; font-size: 12px; }
+.tour-wrap { position: fixed; inset: 0; z-index: 90; }
+.tour-layer { position: fixed; inset: 0; }
+.tour-hole { position: fixed; border-radius: 12px; outline: 1px solid rgba(209, 255, 69, .8); box-shadow: 0 0 0 9999px rgba(4, 8, 7, .72); pointer-events: none; transition: left .18s ease, top .18s ease, width .18s ease, height .18s ease; }
+.tour-card { position: fixed; width: 340px; max-height: calc(100vh - 32px); overflow-y: auto; padding: 15px 17px 13px; border: 1px solid #d1ff45; background: #131917; box-shadow: 6px 6px 0 rgba(209, 255, 69, .16); scrollbar-width: thin; scrollbar-color: #3d4a45 transparent; }
+.tour-card:focus, .tour-card:focus-visible { outline: none; }
+.tour-card.is-center { left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.tour-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.tour-progress { font-family: 'DM Mono', monospace; font-size: 10.5px; letter-spacing: .08em; color: #929b94; text-transform: uppercase; }
+.tour-close { padding: 3px 8px; border: 1px solid #3d4a45; background: transparent; color: #9fb4c7; font: inherit; font-size: 11px; line-height: 1.2; cursor: pointer; }
+.tour-dots { display: flex; gap: 6px; margin: 0 0 12px; }
+.tour-dot { width: 22px; height: 4px; padding: 0; border: 0; background: #2f3a35; cursor: pointer; }
+.tour-dot:hover { background: #4d5f56; }
+.tour-dot.is-current { background: #d1ff45; }
+.tour-close:hover { border-color: #d1ff45; color: #d1ff45; }
+.tour-title { margin: 0 0 8px; font-size: 17px; line-height: 1.45; color: #e9e8de; }
+.tour-body { margin: 0 0 14px; font-size: 12.8px; line-height: 1.75; color: #c9d1c7; }
+.tour-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tour-actions .quiet-button { padding: 6px 11px; font-size: 12px; }
+.tour-next { margin-left: auto; padding: 6px 12px; font-size: 12px; }
+.tour-hint { margin: 10px 0 0; font-size: 11px; line-height: 1.6; color: #7c877f; }
+@media (max-width: 700px) {
+  .tour-card { left: 12px; right: 12px; top: auto; bottom: 12px; width: auto; transform: none; max-height: 52vh; }
+  .tour-card.is-center { left: 12px; top: auto; bottom: 12px; transform: none; }
+  .tour-bubble { left: 14px; right: 14px; width: auto; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-hole { transition: none; }
+}
 </style>
