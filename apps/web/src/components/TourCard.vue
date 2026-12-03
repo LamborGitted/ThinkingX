@@ -51,7 +51,7 @@ const isLast = computed(() => props.index >= props.total - 1)
     <div v-if="rect" class="tour-hole" :style="holeStyle" aria-hidden="true"></div>
     <div
       class="tour-card"
-      :class="`is-${placement}`"
+      :class="[`is-${placement}`, { 'is-final': isLast }]"
       :style="cardStyle"
       role="dialog"
       aria-modal="true"
@@ -63,7 +63,9 @@ const isLast = computed(() => props.index >= props.total - 1)
         <span class="tour-progress" aria-live="polite">第 {{ index + 1 }} / {{ total }} 步</span>
         <button type="button" class="tour-close" aria-label="跳过导览" @click="emit('close')">跳过</button>
       </header>
-      <h2 id="tour-title" class="tour-title">{{ step.title }}</h2>
+      <h2 id="tour-title" class="tour-title">
+        <span v-if="isLast" class="tour-final-mark" aria-hidden="true">◆</span>{{ step.title }}
+      </h2>
       <p id="tour-body" class="tour-body">{{ step.body }}</p>
       <div class="tour-dots" role="group" aria-label="导览步骤">
         <button

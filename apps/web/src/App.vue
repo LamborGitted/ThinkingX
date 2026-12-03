@@ -134,10 +134,12 @@ const tourIndex = ref(0)
 const tourRect = ref<TourRect | null>(null)
 const tourPlacement = ref<'right' | 'left' | 'bottom' | 'center'>('center')
 const bubbleOpen = ref(false)
+const questionHighlight = ref(false)
 const tourLayerEl = ref<HTMLElement>()
 const tourEntryEl = ref<HTMLElement>()
 let tourReturnFocus: HTMLElement | null = null
 let bubbleTimer: number | undefined
+let questionHighlightTimer: number | undefined
 let tourBootHandled = false
 
 const tourStep = computed(() => TOUR_STEPS[tourIndex.value])
@@ -208,10 +210,14 @@ function finishTour(): void {
   tourStore.writeStep(0)
   tourOpen.value = false
   document.body.style.overflow = ''
+  const reduced = prefersReducedMotion()
   void nextTick(() => {
+    window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' })
     const input = document.querySelector<HTMLInputElement>('#question')
     input?.focus({ preventScroll: true })
-    input?.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+    questionHighlight.value = true
+    window.clearTimeout(questionHighlightTimer)
+    questionHighlightTimer = window.setTimeout(() => { questionHighlight.value = false }, 2600)
   })
 }
 
@@ -1728,6 +1734,7 @@ onBeforeUnmount(() => {
   window.clearInterval(taskTicker)
   taskTicker = undefined
   window.clearTimeout(bubbleTimer)
+  window.clearTimeout(questionHighlightTimer)
 })
 </script>
 
@@ -1809,7 +1816,7 @@ onBeforeUnmount(() => {
 
     <template v-else>
       <section class="question-bar" aria-label="当前探索问题">
-        <div class="question-editor">
+        <div class="question-editor" :class="{ 'is-tour-target': questionHighlight }">
           <label for="question">探索问题</label>
           <form class="question-form" @submit.prevent="openQuestion()">
             <input id="question" v-model="questionDraft" autocomplete="off" placeholder="输入想研究的问题" maxlength="2000" :disabled="busy || submittingConditions">
@@ -1827,7 +1834,9 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="questionNotice" class="question-notice" role="status">{{ questionNotice }}</p>
         </div>
-        <div v-if="snapshot" class="conditions" aria-label="当前采用的探索条件">
+        <div v-if="snapshot" class="conditions-block">
+          <p class="conditions-intro"><span class="intro-dot" aria-hidden="true"></span>条件决定材料范围与复查标准，点任意一项可调整</p>
+          <div class="conditions" aria-label="当前采用的探索条件">
           <button
             v-for="([label, value]) in Object.entries(snapshot.conditions)"
             :key="label"
@@ -1851,6 +1860,7 @@ onBeforeUnmount(() => {
             <span>条件 v{{ snapshot.condition_version }}</span>
             <strong>调整</strong>
           </button>
+          </div>
         </div>
       </section>
 
@@ -2491,6 +2501,13 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid 
 .primary-button:hover { background: #153d34; }
 .question-notice { margin: 5px 0 0; color: #9d583d; font-size: 12px; }
 .conditions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.conditions-block { display: flex; flex-direction: column; align-items: flex-end; gap: 7px; }
+.conditions-intro { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 11px; line-height: 1.4; color: #7c877f; }
+.intro-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--source); }
+@media (max-width: 700px) {
+  .conditions-block { width: 100%; align-items: stretch; }
+  .conditions-intro { justify-content: flex-start; }
+}
 .condition { display: grid; gap: 1px; min-width: 124px; padding: 7px 11px 8px; border: 1px solid #c7d1c9; border-radius: 4px; background: #f5f8f2; }
 .condition span { color: #53665c; font-size: 12px; }
 .condition strong { color: #354a40; font-size: 13px; font-weight: 600; }
@@ -3862,5 +3879,46 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 }
 @media (prefers-reduced-motion: reduce) {
   .tour-hole { transition: none; }
+}
+
+/* Final onboarding step: a quieter, more deliberate hand-off. */
+.tour-card.is-final {
+  border-color: #d1ff45;
+  box-shadow: 0 0 0 1px #d1ff45, 0 26px 64px rgba(2, 5, 4, .58);
+  background: linear-gradient(180deg, #171f18 0%, #131716 100%);
+}
+.tour-card.is-final::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: linear-gradient(90deg, #d1ff45 0%, rgba(209, 255, 69, .12) 60%, transparent 100%);
+}
+.tour-card.is-final .tour-progress { color: #d1ff45; }
+.tour-card.is-final .tour-title { font-size: 23px; letter-spacing: -.01em; }
+.tour-final-mark { margin-right: 8px; font-size: 11px; color: #d1ff45; vertical-align: 2px; }
+.tour-card.is-final .tour-body { color: #cfd8d1; }
+.tour-card.is-final .tour-next {
+  padding: 10px 18px;
+  font-size: 14px;
+  box-shadow: 0 10px 26px rgba(209, 255, 69, .16);
+}
+.tour-card.is-final .tour-dot.is-current { background: #d1ff45; }
+
+/* After the tour: send the eye back to the question box. */
+.question-editor.is-tour-target .question-form {
+  border-radius: 6px;
+  box-shadow: 0 0 0 2px #d1ff45, 0 0 26px rgba(209, 255, 69, .22);
+  animation: tour-target-pulse 1.3s ease-out 2;
+}
+.question-editor.is-tour-target > label { color: #d1ff45; }
+.question-editor.is-tour-target #question { background: #1a2218; }
+@keyframes tour-target-pulse {
+  0% { box-shadow: 0 0 0 2px rgba(209, 255, 69, .9), 0 0 0 0 rgba(209, 255, 69, .28); }
+  70% { box-shadow: 0 0 0 2px rgba(209, 255, 69, .55), 0 0 0 10px rgba(209, 255, 69, 0); }
+  100% { box-shadow: 0 0 0 2px #d1ff45, 0 0 26px rgba(209, 255, 69, .22); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .question-editor.is-tour-target .question-form { animation: none; }
 }
 </style>
