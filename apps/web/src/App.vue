@@ -232,7 +232,7 @@ function closeTour(outcome: TourOutcome = 'skipped'): void {
 
 function nextTour(): void {
   if (tourIndex.value >= tourTotal - 1) {
-    if (tourStep.value.id === 'own-question') finishTour()
+    if (tourStep.value.primary) finishTour()
     else closeTour('done')
     return
   }
@@ -1815,7 +1815,7 @@ onBeforeUnmount(() => {
     </section>
 
     <template v-else>
-      <section class="question-bar" aria-label="当前探索问题">
+      <section class="question-bar" data-tour="top" aria-label="当前探索问题">
         <div class="question-editor" :class="{ 'is-tour-target': questionHighlight }">
           <label for="question">探索问题</label>
           <form class="question-form" @submit.prevent="openQuestion()">

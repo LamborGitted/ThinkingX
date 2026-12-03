@@ -20,14 +20,14 @@ test('first visit shows the bubble once, never auto-opens the tour', async ({ pa
 test('entry always opens at step one, even after closing mid-way', async ({ page }) => {
   await openFixture(page)
   await page.locator('.tour-entry').click()
-  await expect(page.locator('.tour-progress')).toHaveText('第 1 / 4 步')
+  await expect(page.locator('.tour-progress')).toHaveText('第 1 / 5 步')
   await page.locator('.tour-next').click()
-  await expect(page.locator('.tour-progress')).toHaveText('第 2 / 4 步')
+  await expect(page.locator('.tour-progress')).toHaveText('第 2 / 5 步')
   await page.keyboard.press('Escape')
   await expect(page.locator('.tour-card')).toHaveCount(0)
 
   await page.locator('.tour-entry').click()
-  await expect(page.locator('.tour-progress')).toHaveText('第 1 / 4 步')
+  await expect(page.locator('.tour-progress')).toHaveText('第 1 / 5 步')
 })
 
 test('skipping records the outcome and keeps the bubble away', async ({ page }) => {
@@ -43,11 +43,11 @@ test('skipping records the outcome and keeps the bubble away', async ({ page }) 
   await expect(page.locator('.tour-card')).toHaveCount(0)
 })
 
-test('the last step hands the question box to the user', async ({ page }) => {
+test('the last step explains the top row and hands over the question box', async ({ page }) => {
   await openFixture(page)
   await page.locator('.tour-entry').click()
-  for (let i = 0; i < 3; i += 1) await page.locator('.tour-next').click()
-  await expect(page.locator('.tour-progress')).toHaveText('第 4 / 4 步')
+  for (let i = 0; i < 4; i += 1) await page.locator('.tour-next').click()
+  await expect(page.locator('.tour-progress')).toHaveText('第 5 / 5 步')
   await page.locator('.tour-next').click()
   await expect(page.locator('.tour-card')).toHaveCount(0)
   await expect(page.locator('#question')).toBeFocused()

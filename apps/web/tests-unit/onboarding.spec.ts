@@ -20,13 +20,14 @@ function memoryStorage(): StorageLike & { data: Map<string, string> } {
 }
 
 describe('tour steps', () => {
-  it('keeps four steps in reading order', () => {
-    expect(TOUR_STEPS.map(step => step.id)).toEqual(['map', 'detail', 'research', 'own-question'])
+  it('keeps five steps in reading order', () => {
+    expect(TOUR_STEPS.map(step => step.id)).toEqual(['map', 'detail', 'research', 'own-question', 'top'])
     expect(TOUR_STEPS.map(step => step.anchor)).toEqual([
       '[data-tour="map"]',
       '[data-tour="detail"]',
       '[data-tour="research"]',
       null,
+      '[data-tour="top"]',
     ])
   })
 
