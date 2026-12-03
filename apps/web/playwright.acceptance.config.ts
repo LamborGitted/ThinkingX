@@ -10,6 +10,7 @@ export default defineConfig({
     baseURL: 'http://127.0.0.1:4179',
     viewport: { width: 1440, height: 900 },
     trace: 'retain-on-failure',
+    channel: process.env.PW_CHANNEL === 'chrome' ? 'chrome' : undefined,
   },
   webServer: {
     command: 'npm run dev:fixture -- --host 127.0.0.1 --port 4179 --strictPort',

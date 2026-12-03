@@ -315,6 +315,7 @@ const hasSavedConditions = computed(() => Object.keys(conditionBase.value?.condi
 const conditionDirty = computed(() =>
   conditionKeys.value.some(key => conditionDraft.value[key].trim() !== (conditionBase.value?.conditions[key] ?? '')),
 )
+const conditionValuesText = computed(() => Object.values(snapshot.value?.conditions ?? {}).join(' / '))
 
 // Known teaching contexts. The contract keeps conditions as free key/value pairs,
 // so these are suggestions (datalist), never a closed set.
@@ -1828,7 +1829,7 @@ onBeforeUnmount(() => {
           <label for="question">探索问题</label>
           <form class="question-form" @submit.prevent="openQuestion()">
             <input id="question" v-model="questionDraft" autocomplete="off" placeholder="输入想研究的问题" maxlength="2000" :disabled="busy || submittingConditions">
-            <button class="primary-button" type="submit" :disabled="busy || submittingConditions || !questionDraft.trim()">{{ questionActionLabel }}</button>
+            <button :class="fixture ? 'quiet-button' : 'primary-button'" type="submit" :disabled="busy || submittingConditions || !questionDraft.trim()">{{ questionActionLabel }}</button>
           </form>
           <p v-if="busy && questionStage" class="question-progress" role="status">
             {{ questionStage }} <span>已用 {{ questionElapsed }}s · 阶段为估算</span>
@@ -1843,32 +1844,19 @@ onBeforeUnmount(() => {
           <p v-if="questionNotice" class="question-notice" role="status">{{ questionNotice }}</p>
         </div>
         <div v-if="snapshot" class="conditions-block">
-          <p class="conditions-intro"><span class="intro-dot" aria-hidden="true"></span>条件决定材料范围与复查标准，点任意一项可调整</p>
-          <div class="conditions" aria-label="当前采用的探索条件">
-          <button
-            v-for="([label, value]) in Object.entries(snapshot.conditions)"
-            :key="label"
-            type="button"
-            class="condition condition-trigger"
-            aria-haspopup="dialog"
-            :title="`修改${label}`"
-            :disabled="busy" @click="openConditions(label, $event)"
-          >
-            <span>{{ label }}</span>
-            <strong>{{ value }}</strong>
-          </button>
           <button
             type="button"
-            class="condition-version"
+            class="condition-summary"
             aria-haspopup="dialog"
             :aria-label="`修改目标与适用条件（当前条件 v${snapshot.condition_version}）`"
-            title="修改目标与适用条件"
-            :disabled="busy" @click="openConditions(undefined, $event)"
+            :title="conditionValuesText"
+            :disabled="busy"
+            @click="openConditions(undefined, $event)"
           >
-            <span>条件 v{{ snapshot.condition_version }}</span>
-            <strong>调整</strong>
+            <span class="condition-version">条件 v{{ snapshot.condition_version }}</span>
+            <span class="condition-values">{{ conditionValuesText }}</span>
+            <span class="condition-caret" aria-hidden="true">▾</span>
           </button>
-          </div>
         </div>
       </section>
 
@@ -2340,6 +2328,8 @@ onBeforeUnmount(() => {
             </div>
             <button type="button" class="condition-close" aria-label="关闭条件面板" :disabled="submittingConditions" @click="closeConditions()">×</button>
           </header>
+
+          <p class="condition-hint">条件决定材料范围与复查标准；改完提交后，结论会按新条件重新审视。</p>
 
           <p class="condition-goal">
             <span>当前目标</span>
@@ -3904,5 +3894,19 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 }
 @media (prefers-reduced-motion: reduce) {
   .question-editor.is-tour-target .question-form { animation: none; }
+}
+
+/* Compact condition summary: one pill replaces the three cards, so the map stays the visual anchor. */
+.condition-summary { display: inline-flex; align-items: center; gap: 8px; max-width: min(420px, 58vw); padding: 6px 11px; border: 1px solid #303a36; border-radius: 999px; background: #151b18; color: #c9d3cb; font: inherit; font-size: 12px; line-height: 1.2; cursor: pointer; }
+.condition-summary:hover { border-color: #46564e; background: #1b2320; }
+.condition-summary:focus-visible { outline: 2px solid #d1ff45; outline-offset: 2px; }
+.condition-summary:disabled { opacity: .6; cursor: not-allowed; }
+.condition-summary .condition-version { display: inline; padding: 0; border: 0; background: none; box-shadow: none; color: #d1ff45; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.condition-summary .condition-values { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #929b94; }
+.condition-summary .condition-caret { color: #6f7a72; font-size: 10px; }
+.condition-hint { margin: 0 0 14px; font-size: 12px; line-height: 1.5; color: #7c877f; }
+@media (max-width: 700px) {
+  .condition-summary { width: 100%; max-width: none; justify-content: space-between; }
+  .condition-hint { font-size: 11px; }
 }
 </style>
