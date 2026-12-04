@@ -3919,13 +3919,17 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 }
 
 /* Search-style question field: one rounded input, Enter submits. */
-.question-form { display: flex; align-items: center; gap: 8px; width: min(900px, 100%); margin-top: 8px; padding: 4px 6px 4px 12px; border: 1px solid #303a36; border-radius: 999px; background: #151b18; transition: border-color .15s, box-shadow .15s; }
+.question-form { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 8px; padding: 4px 6px 4px 12px; border: 1px solid #303a36; border-radius: 8px; background: #151b18; transition: border-color .15s, box-shadow .15s; }
 .question-form:focus-within { border-color: #d1ff45; box-shadow: 0 0 0 3px rgba(209, 255, 69, .12); }
+@supports (corner-shape: squircle) {
+  .question-form { corner-shape: squircle; }
+  .question-go { corner-shape: squircle; }
+}
 .question-form input { flex: 1; min-width: 0; padding: 8px 0; border: 0 !important; background: transparent !important; color: var(--ink); font-size: 20px; font-weight: 500; }
 .question-form input:focus-visible { outline: none; border: 0 !important; }
 .question-search-icon { display: inline-flex; color: #6f7a72; }
 .question-search-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
-.question-go { display: inline-grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 50%; background: #d1ff45; color: #171b13; cursor: pointer; }
+.question-go { display: inline-grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 6px; background: #d1ff45; color: #171b13; cursor: pointer; }
 .question-go svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .question-go:disabled { background: #2a3531; color: #6f7a72; cursor: not-allowed; }
 .question-go:focus-visible { outline: 2px solid #d1ff45; outline-offset: 2px; }
