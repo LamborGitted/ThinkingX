@@ -24,7 +24,7 @@ import {
   spreadFans,
 } from './map/layout'
 import { buildFixtureNextStepCards, type CardAction, type NextStepCard as NextStepCardData } from './next-steps'
-import { createTourStore, shouldOpenFromUrl, shouldResetFromUrl, TOUR_STEPS, type TourOutcome, type TourRect, type TourStep } from './onboarding'
+import { createTourStore, resolveTourStorage, shouldOpenFromUrl, shouldResetFromUrl, TOUR_STEPS, type TourOutcome, type TourRect, type TourStep } from './onboarding'
 
 gsap.registerPlugin(Draggable, InertiaPlugin)
 
@@ -88,6 +88,7 @@ const starterQuestions = [
 ]
 
 function startFromExample(question: string): void {
+  if (busy.value || submittingConditions.value) return
   questionDraft.value = question
   void openQuestion()
 }
@@ -139,7 +140,7 @@ const stageEl = ref<HTMLElement>()
 const focusCardEl = ref<HTMLElement>()
 const viewportWidth = ref(window.innerWidth)
 
-const tourStore = createTourStore(window.localStorage)
+const tourStore = createTourStore(resolveTourStorage())
 const tourOpen = ref(false)
 const tourIndex = ref(0)
 const tourRect = ref<TourRect | null>(null)
@@ -161,6 +162,7 @@ function tourIsMobile(): boolean {
 }
 
 function measureTour(): void {
+  if (!tourOpen.value) return
   const step = tourStep.value
   if (!step.anchor) {
     tourRect.value = null
@@ -202,7 +204,7 @@ function measureTour(): void {
 }
 
 function openTour(): void {
-  if (!snapshot.value || tourOpen.value) return
+  if (tourOpen.value) return
   closeConditions()
   if (expandedId.value) void closeFocus()
   tourReturnFocus = (document.activeElement as HTMLElement | null) ?? tourEntryEl.value ?? null
@@ -275,7 +277,7 @@ function dismissBubble(): void {
 }
 
 function maybeStartTour(): void {
-  if (tourBootHandled || !snapshot.value) return
+  if (tourBootHandled) return
   tourBootHandled = true
   if (shouldResetFromUrl(window.location.search)) {
     tourStore.reset()
@@ -1719,7 +1721,10 @@ watch(snapshot, value => {
 })
 
 onMounted(() => {
-  void load()
+  void load().finally(() => {
+    // 首次进入可能还没有地图；导览也必须能在空首页和错误页打开。
+    void nextTick(maybeStartTour)
+  })
   window.addEventListener('resize', updateViewportWidth)
   window.addEventListener('resize', measureTour)
   window.addEventListener('keydown', onKeydown)
@@ -1792,7 +1797,7 @@ onBeforeUnmount(() => {
             <span class="condition-caret" aria-hidden="true">▾</span>
           </button>
         </div>
-        <button ref="tourEntryEl" class="quiet-button tour-entry" type="button" :disabled="!snapshot" @click="openTour()">怎么用</button>
+        <button ref="tourEntryEl" class="quiet-button tour-entry" type="button" @click="openTour()">怎么用</button>
         <button class="quiet-button" type="button" v-if="snapshot" :disabled="loading || busy || submittingConditions" @click="load()">重新载入</button>
       </div>
     </header>
@@ -1885,7 +1890,7 @@ onBeforeUnmount(() => {
         <p class="empty-lead">输入后，Prism 会检索知乎材料、抽取观点、生成一张可追溯的认知地图。通常需要 15–40 秒。</p>
         <div class="empty-examples" aria-label="可以试的问题">
           <p>不知道问什么，可以先试这些：</p>
-          <button v-for="q in starterQuestions" :key="q" type="button" class="empty-example" @click="startFromExample(q)">{{ q }}</button>
+          <button v-for="q in starterQuestions" :key="q" type="button" class="empty-example" :disabled="busy || submittingConditions" @click="startFromExample(q)">{{ q }}</button>
         </div>
         <p class="empty-note">前提：服务端已配置知乎检索与模型密钥。失败时页面会显示具体原因。</p>
       </section>
@@ -2438,6 +2443,7 @@ onBeforeUnmount(() => {
         :placement="tourPlacement"
         @prev="prevTour"
         @next="nextTour"
+        @jump="jumpTour"
         @close="closeTour()"
       />
     </div>
@@ -3984,6 +3990,8 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .empty-examples p { margin: 0 0 10px; font-size: 12px; color: #7c877f; }
 .empty-example { display: block; margin: 0 0 8px; padding: 9px 12px; width: 100%; text-align: left; border: 1px solid #2f3a35; border-radius: 8px; background: #171e1b; color: #d8d7cd; font: inherit; font-size: 13px; cursor: pointer; }
 .empty-example:hover { border-color: #d1ff45; color: #e9e8de; }
+.empty-example:disabled { cursor: default; opacity: .5; }
+.empty-example:disabled:hover { border-color: #2f3a35; color: #d8d7cd; }
 .empty-note { margin: 18px 0 0; font-size: 11px; color: #6f7a72; }
 @media (max-width: 700px) {
   .empty-start { margin-top: 20px; padding: 22px 18px 24px; }

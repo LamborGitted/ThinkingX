@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   clampStep,
   createTourStore,
+  resolveTourStorage,
   TOUR_KEYS,
   shouldOpenFromUrl,
   shouldResetFromUrl,
@@ -94,6 +95,16 @@ describe('tour store', () => {
     expect(() => store.markDone('done')).not.toThrow()
     expect(store.isDone()).toBe(false)
     expect(store.shouldShowBubble()).toBe(true)
+  })
+
+  it('falls back when reading localStorage itself throws', () => {
+    const storage = resolveTourStorage(() => {
+      throw new DOMException('blocked', 'SecurityError')
+    })
+    expect(storage).toBeNull()
+    const store = createTourStore(storage)
+    expect(store.isDone()).toBe(false)
+    expect(() => store.markDone('done')).not.toThrow()
   })
 
   it('resets back to first visit', () => {

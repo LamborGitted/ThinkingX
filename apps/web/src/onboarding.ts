@@ -80,6 +80,17 @@ export function clampStep(index: number): number {
   return Math.min(TOUR_STEPS.length - 1, Math.max(0, Math.trunc(index)))
 }
 
+export function resolveTourStorage(
+  read: () => StorageLike | null = () => window.localStorage,
+): StorageLike | null {
+  try {
+    return read()
+  } catch {
+    // 浏览器或 iframe 可能禁用 storage，访问属性本身就会抛 SecurityError。
+    return null
+  }
+}
+
 export function createTourStore(storage: StorageLike | null): TourStore {
   const read = (key: string): string | null => {
     try {

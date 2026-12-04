@@ -54,6 +54,42 @@ test('the last step explains the top row and hands over the question box', async
   expect(await page.evaluate(() => localStorage.getItem('prism.onboarded:v1'))).toBe('done')
 })
 
+test('progress dots jump directly to the chosen step', async ({ page }) => {
+  await openFixture(page)
+  await page.locator('.tour-entry').click()
+  await page.locator('.tour-dot').nth(2).click()
+  await expect(page.locator('.tour-progress')).toHaveText('第 3 / 5 步')
+  await expect(page.locator('.tour-title')).toHaveText('依据与原文')
+})
+
+test('renders and opens the tour when localStorage itself is blocked', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('blocked', 'SecurityError')
+      },
+    })
+  })
+  await openFixture(page)
+  await expect(page.locator('#question')).toBeVisible()
+  await page.locator('.tour-entry').click()
+  await expect(page.locator('.tour-progress')).toHaveText('第 1 / 5 步')
+})
+
+test('resizing with the tour closed keeps the reading position', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await openFixture(page)
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100)
+  const before = await page.evaluate(() => window.scrollY)
+
+  await page.setViewportSize({ width: 1200, height: 720 })
+  await page.waitForTimeout(300)
+  const after = await page.evaluate(() => window.scrollY)
+  expect(Math.abs(after - before)).toBeLessThan(40)
+})
+
 test('the tour fits a 390px screen without horizontal scrolling', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await openFixture(page)
