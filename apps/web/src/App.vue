@@ -167,10 +167,12 @@ function measureTour(): void {
     element.scrollIntoView({ block: 'center', behavior: 'auto' })
   }
   const box = element.getBoundingClientRect()
-  const left = Math.max(0, box.x)
-  const top = Math.max(0, box.y)
-  const right = Math.min(window.innerWidth, box.right)
-  const bottom = Math.min(window.innerHeight, box.bottom)
+  const topbar = step.id === 'top' ? document.querySelector<HTMLElement>('.topbar') : null
+  const bar = topbar?.getBoundingClientRect()
+  const left = Math.max(0, Math.min(box.x, bar?.x ?? box.x))
+  const top = Math.max(0, Math.min(box.y, bar?.y ?? box.y))
+  const right = Math.min(window.innerWidth, Math.max(box.right, bar?.right ?? box.right))
+  const bottom = Math.min(window.innerHeight, Math.max(box.bottom, bar?.bottom ?? box.bottom))
   const mobile = tourIsMobile()
   const rect = {
     x: left,
@@ -534,9 +536,7 @@ const questionList = computed<string[]>(() =>
 const visibleQuestions = computed(() =>
   showAllQuestions.value ? questionList.value : questionList.value.slice(-2),
 )
-const questionActionLabel = computed(() =>
-  fixture ? '打开样例' : busy.value ? '处理中…' : snapshot.value ? '新建探索' : '生成地图',
-)
+const questionActionLabel = computed(() => (busy.value ? '正在处理' : '开始探索'))
 const hasRounds = computed(() => roundOf.size > 0)
 
 const focusRelations = computed(() => {
@@ -1766,6 +1766,21 @@ onBeforeUnmount(() => {
           <span class="context-separator">/</span>
           <span>{{ fixture ? '离线样例' : '知乎研究' }}</span>
         </div>
+        <div v-if="snapshot" class="conditions-block">
+          <button
+            type="button"
+            class="condition-summary"
+            aria-haspopup="dialog"
+            :aria-label="`修改目标与适用条件（当前条件 v${snapshot.condition_version}）`"
+            :title="conditionValuesText"
+            :disabled="busy"
+            @click="openConditions(undefined, $event)"
+          >
+            <span class="condition-version">条件 v{{ snapshot.condition_version }}</span>
+            <span class="condition-values">{{ conditionValuesText }}</span>
+            <span class="condition-caret" aria-hidden="true">▾</span>
+          </button>
+        </div>
         <button ref="tourEntryEl" class="quiet-button tour-entry" type="button" :disabled="!snapshot" @click="openTour()">怎么用</button>
         <button class="quiet-button" type="button" v-if="snapshot" :disabled="loading || busy || submittingConditions" @click="load()">重新载入</button>
       </div>
@@ -1827,10 +1842,18 @@ onBeforeUnmount(() => {
       <section class="question-bar" data-tour="top" aria-label="当前探索问题">
         <div class="question-editor" :class="{ 'is-tour-target': questionHighlight }">
           <label for="question">探索问题</label>
-          <form class="question-form" @submit.prevent="openQuestion()">
-            <input id="question" v-model="questionDraft" autocomplete="off" placeholder="输入想研究的问题" maxlength="2000" :disabled="busy || submittingConditions">
-            <button :class="fixture ? 'quiet-button' : 'primary-button'" type="submit" :disabled="busy || submittingConditions || !questionDraft.trim()">{{ questionActionLabel }}</button>
+          <form class="question-form" role="search" @submit.prevent="openQuestion()">
+            <span class="question-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" focusable="false"><circle cx="9" cy="9" r="5.2" /><path d="m12.9 12.9 3.6 3.6" /></svg>
+            </span>
+            <input id="question" v-model="questionDraft" autocomplete="off" placeholder="输入一个你想弄清的问题" maxlength="2000" :disabled="busy || submittingConditions">
+            <button class="question-go" type="submit" :aria-label="questionActionLabel" :title="`${questionActionLabel}（回车）`" :disabled="busy || submittingConditions || !questionDraft.trim()">
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M4 10h11M10.6 5.4 15.2 10l-4.6 4.6" /></svg>
+            </button>
           </form>
+          <p v-if="!busy" class="question-entry-hint">
+            输入问题后按 <kbd>回车</kbd> 开始<span v-if="fixture">；离线样例不会真的检索</span>
+          </p>
           <p v-if="busy && questionStage" class="question-progress" role="status">
             {{ questionStage }} <span>已用 {{ questionElapsed }}s · 阶段为估算</span>
           </p>
@@ -1842,21 +1865,6 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <p v-if="questionNotice" class="question-notice" role="status">{{ questionNotice }}</p>
-        </div>
-        <div v-if="snapshot" class="conditions-block">
-          <button
-            type="button"
-            class="condition-summary"
-            aria-haspopup="dialog"
-            :aria-label="`修改目标与适用条件（当前条件 v${snapshot.condition_version}）`"
-            :title="conditionValuesText"
-            :disabled="busy"
-            @click="openConditions(undefined, $event)"
-          >
-            <span class="condition-version">条件 v{{ snapshot.condition_version }}</span>
-            <span class="condition-values">{{ conditionValuesText }}</span>
-            <span class="condition-caret" aria-hidden="true">▾</span>
-          </button>
         </div>
       </section>
 
@@ -3908,5 +3916,38 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 @media (max-width: 700px) {
   .condition-summary { width: 100%; max-width: none; justify-content: space-between; }
   .condition-hint { font-size: 11px; }
+}
+
+/* Search-style question field: one rounded input, Enter submits. */
+.question-form { display: flex; align-items: center; gap: 8px; width: min(900px, 100%); margin-top: 8px; padding: 4px 6px 4px 12px; border: 1px solid #303a36; border-radius: 999px; background: #151b18; transition: border-color .15s, box-shadow .15s; }
+.question-form:focus-within { border-color: #d1ff45; box-shadow: 0 0 0 3px rgba(209, 255, 69, .12); }
+.question-form input { flex: 1; min-width: 0; padding: 8px 0; border: 0 !important; background: transparent !important; color: var(--ink); font-size: 20px; font-weight: 500; }
+.question-form input:focus-visible { outline: none; border: 0 !important; }
+.question-search-icon { display: inline-flex; color: #6f7a72; }
+.question-search-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.question-go { display: inline-grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 50%; background: #d1ff45; color: #171b13; cursor: pointer; }
+.question-go svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.question-go:disabled { background: #2a3531; color: #6f7a72; cursor: not-allowed; }
+.question-go:focus-visible { outline: 2px solid #d1ff45; outline-offset: 2px; }
+.question-entry-hint { margin: 8px 0 0; font-size: 11px; line-height: 1.5; color: #6f7a72; }
+.question-notice { color: #a9b3ab; }
+.question-entry-hint kbd { padding: 1px 5px; border: 1px solid #394740; border-radius: 3px; font-family: 'DM Mono', monospace; font-size: 10px; color: #929b94; }
+.topbar-actions { gap: 10px; }
+.topbar .conditions-block { margin: 0; }
+.topbar .condition-summary { max-width: min(320px, 34vw); padding: 5px 10px; font-size: 11px; }
+@media (max-width: 700px) {
+  .brand small { display: none; }
+  .brand { gap: 6px; font-size: 16px; }
+  .brand-icon { width: 34px; height: 34px; }
+  .topbar-actions { gap: 6px; }
+  .topbar-actions .quiet-button { padding: 4px 5px; font-size: 11px; white-space: nowrap; }
+  .question-form { flex-direction: row; align-items: center; width: 100%; padding: 3px 4px 3px 10px; }
+  .question-form input { width: auto; flex: 1; padding: 7px 0; font-size: 15px; }
+  .question-search-icon svg { width: 14px; height: 14px; }
+  .question-go { width: 30px; height: 30px; }
+  .question-entry-hint { font-size: 10px; }
+  .topbar .condition-summary { padding: 3px 6px; font-size: 10px; gap: 4px; }
+  .topbar .condition-summary .condition-values,
+  .topbar .condition-summary .condition-caret { display: none; }
 }
 </style>

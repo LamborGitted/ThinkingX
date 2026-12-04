@@ -36,12 +36,12 @@ test('六步验收：输入 → 地图 → 来源 → 条件 → 追问 → 补�
     const input = page.locator('.question-form input')
     await expect(input).toHaveValue('高中生如何使用 AI 辅助学习？')
     note('1 输入问题', 'copy', `问题输入框预填「${await input.inputValue()}」`)
-    await expect(page.getByRole('button', { name: '打开样例' })).toBeVisible()
-    note('1 输入问题', 'button', '主按钮「打开样例」')
+    await expect(page.getByRole('button', { name: '开始探索' })).toBeVisible()
+    note('1 输入问题', 'button', '搜索框 + 回车/箭头「开始探索」')
     await shot(page, 'step-1-question')
   })
 
-  await page.getByRole('button', { name: '打开样例' }).click()
+  await page.getByRole('button', { name: '开始探索' }).click()
 
   await test.step('2 看地图', async () => {
     await expect(page.locator('.node-shell')).toHaveCount(3)
@@ -130,7 +130,7 @@ test('390px 窄屏：一轮不被裁切', async ({ page }) => {
   await page.route('https://fonts.googleapis.com/**', route => route.abort())
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
-  await page.getByRole('button', { name: '打开样例' }).click()
+  await page.getByRole('button', { name: '开始探索' }).click()
   await expect(page.locator('.node-shell')).toHaveCount(3)
 
   const over = await overflow(page)

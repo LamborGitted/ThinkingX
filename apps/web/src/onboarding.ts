@@ -21,7 +21,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
     id: 'top',
     anchor: '[data-tour="top"]',
     title: '最上面这一排',
-    body: '左边写你的问题，右边是当前条件；「打开样例」随时载入离线样例，「重新载入」同步服务端最新地图，右上角「怎么用」可以重看这五步。',
+    body: '在搜索框里写下问题，按回车开始；右侧顶栏显示当前条件，「怎么用」随时可以重看这五步。',
   },
   {
     id: 'map',
