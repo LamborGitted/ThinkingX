@@ -80,6 +80,17 @@ const questionDraft = ref('')
 const questionNotice = ref('')
 const regenOpen = ref(false)
 const questionStage = ref('')
+
+const starterQuestions = [
+  'AI 批改作业会让学生更依赖标准答案吗？',
+  '高中生如何用 AI 辅助学习而不失去独立思考？',
+  '把错题本交给 AI 整理，学生还会自己复盘吗？',
+]
+
+function startFromExample(question: string): void {
+  questionDraft.value = question
+  void openQuestion()
+}
 const questionElapsed = ref(0)
 let questionTicker: number | undefined
 let questionStageA: number | undefined
@@ -1866,6 +1877,17 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="questionNotice" class="question-notice" role="status">{{ questionNotice }}</p>
         </div>
+      </section>
+
+      <section v-if="!snapshot" class="empty-start" aria-labelledby="empty-title">
+        <p class="empty-eyebrow">第一次探索</p>
+        <h1 id="empty-title">从一个真问题开始</h1>
+        <p class="empty-lead">输入后，Prism 会检索知乎材料、抽取观点、生成一张可追溯的认知地图。通常需要 15–40 秒。</p>
+        <div class="empty-examples" aria-label="可以试的问题">
+          <p>不知道问什么，可以先试这些：</p>
+          <button v-for="q in starterQuestions" :key="q" type="button" class="empty-example" @click="startFromExample(q)">{{ q }}</button>
+        </div>
+        <p class="empty-note">前提：服务端已配置知乎检索与模型密钥。失败时页面会显示具体原因。</p>
       </section>
 
       <template v-if="snapshot">
@@ -3953,5 +3975,18 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
   .topbar .condition-summary { padding: 3px 6px; font-size: 10px; gap: 4px; }
   .topbar .condition-summary .condition-values,
   .topbar .condition-summary .condition-caret { display: none; }
+}
+
+.empty-start { max-width: 760px; margin: 36px 0 0; padding: 28px 30px 30px; border: 1px solid #2a3531; border-radius: 12px; background: #121816; }
+.empty-eyebrow { margin: 0 0 8px; font-size: 11px; letter-spacing: .14em; color: #7c877f; text-transform: uppercase; }
+.empty-start h1 { margin: 0 0 10px; font-size: 26px; line-height: 1.3; color: #e9e8de; }
+.empty-lead { margin: 0 0 22px; max-width: 560px; font-size: 14px; line-height: 1.75; color: #a9b3ab; }
+.empty-examples p { margin: 0 0 10px; font-size: 12px; color: #7c877f; }
+.empty-example { display: block; margin: 0 0 8px; padding: 9px 12px; width: 100%; text-align: left; border: 1px solid #2f3a35; border-radius: 8px; background: #171e1b; color: #d8d7cd; font: inherit; font-size: 13px; cursor: pointer; }
+.empty-example:hover { border-color: #d1ff45; color: #e9e8de; }
+.empty-note { margin: 18px 0 0; font-size: 11px; color: #6f7a72; }
+@media (max-width: 700px) {
+  .empty-start { margin-top: 20px; padding: 22px 18px 24px; }
+  .empty-start h1 { font-size: 22px; }
 }
 </style>

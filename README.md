@@ -66,7 +66,16 @@ npm --prefix apps/web ci
 npm --prefix apps/web run dev
 ```
 
-打开 Vite 显示的地址，输入问题，点击「生成地图」。搜索最多五条知乎材料，校验模型引用后建图；无材料时保存带资料缺口的地图。请求失败会保留输入，可重试。
+只想用一个地址展示（真实后端，不走开发服务器）：
+
+```sh
+npm --prefix apps/web run build
+npm --prefix apps/web run preview   # http://127.0.0.1:5178/
+```
+
+`preview` 已把 `/api` 代理到 `127.0.0.1:8000`，前后端同源。前端两种模式的细节、密钥与排错见 [apps/web/README.md](apps/web/README.md)。
+
+打开页面后，在搜索框输入问题按回车（或点右侧箭头）开始。搜索最多五条知乎材料，校验模型引用后建图；无材料时保存带资料缺口的地图。请求失败会保留输入，可重试。
 
 成功后地址中的 `?exploration=…` 指向这份地图。刷新或重启服务可恢复地图、条件、追问及任务；默认数据库是 `.local/prism.sqlite3`，可用 `PRISM_DB_PATH` 指定。首版使用单个服务进程；服务重启中断的任务标为失败，可手动重试。
 
