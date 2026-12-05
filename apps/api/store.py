@@ -169,5 +169,6 @@ def recover_interrupted_tasks() -> None:
             snapshot = Exploration.model_validate_json(raw)
             if snapshot.task:
                 snapshot.task.status = "failed"
+                snapshot.task.phase = None
                 snapshot.task.detail = "服务重启中断了补查，可以重新开始。"
                 write_snapshot(db, snapshot)

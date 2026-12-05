@@ -119,7 +119,11 @@ def test_research_preserves_patch_versions_and_adds_only_cited_sources():
             ],
         })
 
-    patch = asyncio.run(SupplementResearch(model, impact=impact).propose(initial, task, search, lambda: False))
+    events = []
+    patch = asyncio.run(SupplementResearch(model, impact=impact).propose(
+        initial, task, search, lambda: False,
+        progress=lambda phase, percent, message: events.append((phase, percent, message)),
+    ))
     assert GraphPatch.model_validate_json(patch.model_dump_json()) == patch
     assert patch.exploration_id == initial.id
     assert patch.task_id == task.id
@@ -132,6 +136,10 @@ def test_research_preserves_patch_versions_and_adds_only_cited_sources():
     assert patch.add_edges[0].target == "c1"
     assert patch.review_node_ids == ["p1"]
     assert "需要复查短期条件" in patch.reason
+    assert patch.summary == "本轮新增 1 条观点、1 条关系"
+    assert patch.review_reasons == ["需要复查短期条件。"]
+    assert [event[0] for event in events] == ["searching", "extracting", "linking", "saving"]
+    assert events[-1][1] == 92
     assert [call.args[0] for call in search.search.await_args_list] == [task.query, "高中 限时错题复盘"]
     assert search.search.await_count == MAX_SEARCHES
 

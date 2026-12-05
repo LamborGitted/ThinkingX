@@ -96,6 +96,18 @@ class ErrorResponse(WireModel):
     detail: str | list[dict[str, object]]
 
 
+class TaskResult(WireModel):
+    summary: str
+    added_nodes: int = Field(ge=0)
+    added_edges: int = Field(ge=0)
+    added_sources: int = Field(ge=0)
+    review_reasons: list[str] = Field(default_factory=list)
+    finish_reason: str | None = None
+
+
+TaskPhase = Literal["queued", "searching", "extracting", "linking", "reviewing", "saving", "completed"]
+
+
 class Task(WireModel):
     id: str
     query: str
@@ -103,6 +115,9 @@ class Task(WireModel):
     status: Literal["queued", "running", "completed", "cancelled", "failed"]
     condition_version: int = Field(ge=1)
     trigger: Literal["proactive"] | None = None
+    phase: TaskPhase | None = None
+    progress: int = Field(default=0, ge=0, le=100)
+    result: TaskResult | None = None
 
 
 class CardAction(WireModel):
@@ -149,6 +164,8 @@ class GraphPatch(WireModel):
     attach_sources: dict[str, list[str]] = Field(default_factory=dict)
     review_node_ids: list[str]
     reason: str
+    summary: str | None = None
+    review_reasons: list[str] = Field(default_factory=list)
 
 
 class CreateExploration(WireModel):

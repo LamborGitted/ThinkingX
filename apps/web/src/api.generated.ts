@@ -365,6 +365,10 @@ export interface components {
             review_node_ids: string[];
             /** Reason */
             reason: string;
+            /** Summary */
+            summary?: string | null;
+            /** Review Reasons */
+            review_reasons?: string[];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -505,6 +509,29 @@ export interface components {
             condition_version: number;
             /** Trigger */
             trigger?: "proactive" | null;
+            /** Phase */
+            phase?: ("queued" | "searching" | "extracting" | "linking" | "reviewing" | "saving" | "completed") | null;
+            /**
+             * Progress
+             * @default 0
+             */
+            progress: number;
+            result?: components["schemas"]["TaskResult"] | null;
+        };
+        /** TaskResult */
+        TaskResult: {
+            /** Summary */
+            summary: string;
+            /** Added Nodes */
+            added_nodes: number;
+            /** Added Edges */
+            added_edges: number;
+            /** Added Sources */
+            added_sources: number;
+            /** Review Reasons */
+            review_reasons?: string[];
+            /** Finish Reason */
+            finish_reason?: string | null;
         };
         /** ValidationError */
         ValidationError: {
