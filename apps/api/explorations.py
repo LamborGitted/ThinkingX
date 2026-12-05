@@ -6,16 +6,17 @@ from typing import Annotated
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 
 from contracts.models import (
     ChangeConditions, CreateExploration, ErrorResponse, Exploration, GraphPatch, Message,
-    Source, StartResearch, SubmitMessage, Task,
+    ProactiveRequestId, ProactiveResearchStatus, Source, StartProactiveResearch, StartResearch,
+    SubmitMessage, Task,
 )
 from contracts.ports import SearchError
 from research.conditions import ConditionImpact, ReviewItem, analyze_condition_change
 from research.extract import ChatCompletionsModel, ExtractionError, extract_points
-from research.followup import ResearchCancelled, SupplementResearch
+from research.followup import ResearchCancelled, SupplementResearch, plan_proactive_query
 from research.initial_map import build_initial_map
 from research.next_steps import build_next_step_cards, discovery_card
 from . import store
@@ -23,6 +24,12 @@ from .sources.zhihu import ZhihuSearch
 
 router = APIRouter(prefix="/api/v1/explorations")
 log = logging.getLogger(__name__)
+VERSION_CONFLICT_HEADERS = {
+    "X-Prism-Conflict": {
+        "description": "仅在条件或地图版本冲突时返回。",
+        "schema": {"type": "string", "enum": ["condition_version", "graph_version"]},
+    },
+}
 
 
 async def client() -> AsyncIterator[httpx.AsyncClient]:
@@ -93,7 +100,7 @@ def active(task: Task | None) -> bool:
     responses={409: {
         "model": ErrorResponse,
         "description": "条件或地图版本已更新，请读取最新快照后重试。",
-        "headers": {"X-Prism-Conflict": {"schema": {"type": "string", "enum": ["condition_version", "graph_version"]}}},
+        "headers": VERSION_CONFLICT_HEADERS,
     }},
 )
 async def change_conditions(
@@ -282,6 +289,11 @@ async def research(exploration_id: str, task_id: str) -> None:
         store.update(exploration_id, fail)
 
 
+def adopt_task(snapshot: Exploration, task: Task) -> None:
+    snapshot.task = task
+    snapshot.next_step_cards = [card for card in snapshot.next_step_cards or [] if card.kind != "discovery"]
+
+
 @router.post("/{exploration_id}/tasks", status_code=202)
 def start(exploration_id: str, body: StartResearch, background: BackgroundTasks) -> Exploration:
     query = clean(body.query)
@@ -293,15 +305,58 @@ def start(exploration_id: str, body: StartResearch, background: BackgroundTasks)
             if snapshot.task and snapshot.task.query == query:
                 return
             raise HTTPException(409, "请先停止当前任务")
-        snapshot.task = Task(id=task_id, query=query, condition_version=snapshot.condition_version, status="running")
-        snapshot.next_step_cards = [
-            card for card in snapshot.next_step_cards or [] if card.kind != "discovery"
-        ]
+        adopt_task(snapshot, Task(id=task_id, query=query, condition_version=snapshot.condition_version, status="running"))
 
     snapshot = store.update(exploration_id, change)
     if snapshot.task and snapshot.task.id == task_id:
         background.add_task(research, exploration_id, task_id)
     return snapshot
+
+
+@router.post(
+    "/{exploration_id}/tasks/proactive",
+    status_code=202,
+    responses={409: {
+        "model": ErrorResponse,
+        "description": "条件或地图版本冲突，或已有手动补查任务。",
+        "headers": VERSION_CONFLICT_HEADERS,
+    }},
+)
+def start_proactive(
+    exploration_id: str, body: StartProactiveResearch, background: BackgroundTasks,
+) -> Exploration:
+    task_id = uuid4().hex
+
+    def start(snapshot: Exploration, impact: ConditionImpact | None) -> bool:
+        check_version(snapshot, body.base_condition_version)
+        if snapshot.graph_version != body.base_graph_version:
+            raise HTTPException(
+                409, "地图已更新，请重新载入后再主动补查。", headers={"X-Prism-Conflict": "graph_version"},
+            )
+        task = snapshot.task
+        if task and active(task):
+            if task.trigger == "proactive":
+                return False
+            raise HTTPException(409, "请先停止当前任务")
+        adopt_task(snapshot, Task(
+            id=task_id, query=plan_proactive_query(snapshot, impact), trigger="proactive",
+            condition_version=snapshot.condition_version, status="running",
+        ))
+        return True
+
+    snapshot, started = store.start_proactive(exploration_id, body.request_id, start)
+    if started:
+        background.add_task(research, exploration_id, task_id)
+    return snapshot
+
+
+@router.get("/{exploration_id}/tasks/proactive/{request_id}")
+def proactive_status(
+    exploration_id: str, request_id: ProactiveRequestId, response: Response,
+) -> ProactiveResearchStatus:
+    snapshot, accepted = store.load_proactive_status(exploration_id, request_id)
+    response.headers["Cache-Control"] = "no-store"
+    return ProactiveResearchStatus(accepted=accepted, exploration=snapshot)
 
 
 @router.post("/{exploration_id}/tasks/{task_id}/stop")

@@ -4,14 +4,14 @@ Prism 把知乎材料整理成一张**可以追溯原文的观点地图**：每�
 
 ![认知地图：问题、来源、推断三列分层，关系带箭头与图例](docs/assets/a02/desktop-map.png)
 
-> **当前状态**：A 侧交互到 A10，B 侧到 B08，C 侧到 C06。真实链路（知乎检索 → 抽取 → 建图 → 条件 → 追问 → 补查）已经打通，唯一外部阻塞是模型接口地址在本机不可达。离线 fixture 可完整演示全部界面。
+> **当前状态**：A 侧交互到 A10，B 侧到 B09，C 侧到 C06。真实链路（知乎检索 → 抽取 → 建图 → 条件 → 追问 → 补查）已有联调记录。主动补查的真实服务复验仍依赖可用的模型接口。
 
 ## 进度
 
 | 开发线 | 已完成 | 进行中 / 未开始 |
 | --- | --- | --- |
 | A 界面与交互 | A01–A10 全部有实现，A08 已接入动态卡片 | 主题收敛 |
-| B 研究引擎 | B01–B08：抽取、初始地图、对话、条件分析、补查增量、动态卡片 | B09 多轮规划、B10 |
+| B 研究引擎 | B01–B09：抽取、初始地图、对话、条件分析、补查增量、动态卡片、主动补查 | B10 研究质量检查 |
 | C 来源与服务 | C01–C05：知乎检索、探索/条件/对话/任务接口、SQLite 持久化 | C06 收尾、C07 进度事件、C08 通用补丁校验、C09 部署、C10 验收材料 |
 
 任务口径与验收标准见 [docs/tasks.md](docs/tasks.md)。
@@ -29,6 +29,7 @@ Prism 把知乎材料整理成一张**可以追溯原文的观点地图**：每�
 - **进入与恢复**：探索 id 在 URL 里，刷新即可读回；载入失败按 404 / 5xx / 断网分别给出页面与重试倒计时，刷新失败时保留已有地图。细节见 [A09 进入与恢复](docs/A09-进入与恢复.md)。
 - **增量**：补查回来后，新增节点、关系、材料会被标出，顶部给出「+N 观点 · +M 关系 · +K 材料」摘要；已有卡片位置与当前选择保持不变。细节见 [A07 地图增量展示](docs/A07-增量展示.md)。
 - **下一步建议**：地图下方的卡片来自当前观点、适用条件和已保存的补查增量。点击可填入追问、打开条件面板或准备下一轮补查。刷新后仍可查看当前任务的发现。细节见 [A08 / B08 三类卡片](docs/A08-三类卡片.md)。
+- **主动补查**：点击任务面板的「主动补查一次」，按当前研究选择一个目标并启动一轮。任务可停止，重复请求会去重。细节见 [B09 主动补查](docs/B09-主动补查.md)。
 - **看任务**：任务面板显示补查目标、状态、已运行时长和服务端进展。补查优先搜索用户目标，每轮最多检索两次、收集四条新材料，并可使用当前条件的检索建议。面板会显示新增数量、无新增或失败的原因，停止前需要二次确认。细节见 [A06 任务面板](docs/A06-任务面板.md)。
 
 ## 快速开始
@@ -81,6 +82,8 @@ npm --prefix apps/web run dev
 | `POST /api/v1/explorations/{id}/messages` | 提交 `text` 和可选 `node_id`，记录追问及当时条件版本 |
 | `POST /api/v1/explorations/{id}/dialogues` | 提交 `node_id`、`message`、`condition_version`、`graph_version`，返回回答、意图、引用及可选研究目标；完整问答保存到快照的 `dialogues` |
 | `POST /api/v1/explorations/{id}/tasks` | 提交 `query` 和 `base_condition_version`，返回 `202`，后台执行一次补查 |
+| `POST /api/v1/explorations/{id}/tasks/proactive` | 提交当前地图版本、条件版本和请求编号，返回 `202` 与探索快照 |
+| `GET /api/v1/explorations/{id}/tasks/proactive/{request_id}` | 只读确认该请求是否已被接受，并返回当前探索快照 |
 | `POST /api/v1/explorations/{id}/tasks/{task_id}/stop` | 停止当前任务，迟到结果无法写入 |
 
 - 追问由 B04 根据当前地图、条件和来源生成回答，详见 [C05 对话接口](docs/C05-对话接口.md) 与 [A05 就一条观点继续问](docs/A05-对话.md)。
@@ -135,9 +138,9 @@ npm --prefix apps/web run contracts
 ## 验证
 
 ```sh
-uv run --locked pytest                          # 119 条：契约、交接、后端、知乎
+uv run --locked pytest                          # 123 条：契约、交接、后端、知乎
 npm --prefix apps/web run build                 # vue-tsc + vite build
-npm --prefix apps/web test                      # 26 条交互用例（Playwright）
+npm --prefix apps/web test                      # 29 条交互用例（Playwright）
 npm --prefix apps/web run test:unit             # 19 条布局/折叠/差分/视图控制单测（Vitest）
 npm --prefix apps/web run test:acceptance       # 六步验收：起 fixture 服务、断言、截图
 npm --prefix apps/web run test:api              # 真实后端冒烟（需先起 uvicorn + dev）

@@ -31,6 +31,8 @@ type Node = Exploration['nodes'][number]
 type Edge = Exploration['edges'][number]
 type DialogueReply = components['schemas']['DialogueReply']
 type DialogueTurn = components['schemas']['DialogueTurn']
+type StartProactiveResearch = components['schemas']['StartProactiveResearch']
+type ProactiveResearchStatus = components['schemas']['ProactiveResearchStatus']
 type Basis = Node['basis']
 
 interface Point {
@@ -65,6 +67,7 @@ const locationPath = location.pathname
 const fixture = import.meta.env.MODE === 'fixture'
 const busy = ref(false)
 const researchQuery = ref('')
+let pendingProactive: { explorationId: string; requestId: string } | undefined
 const taskActive = computed(() => ['queued', 'running'].includes(snapshot.value?.task?.status ?? ''))
 const loading = ref(true)
 const error = ref('')
@@ -731,7 +734,8 @@ const taskResultTotal = computed(() => {
 })
 
 function retryResearch() {
-  const query = researchQuery.value.trim() || snapshot.value?.task?.query || ''
+  const task = snapshot.value?.task
+  const query = task?.trigger === 'proactive' ? task.query : researchQuery.value.trim() || task?.query || ''
   if (!query) return
   researchQuery.value = query
   researchAction()
@@ -924,7 +928,7 @@ async function load(options: { background?: boolean } = {}) {
   try {
     const id = new URL(location.href).searchParams.get('exploration')
     if (!fixture && !id) return
-    const data = await requestSnapshot(fixture ? '/exploration.json' : '/api/v1/explorations/' + encodeURIComponent(id!))
+    const data = fixture ? await requestSnapshot('/exploration.json') : await loadExploration(id!)
     adopt(data)
     retryAttempt = 0
     pollFailures = 0
@@ -954,12 +958,12 @@ async function load(options: { background?: boolean } = {}) {
   rebuildDraggables()
 }
 
-async function requestSnapshot(path: string, payload?: object): Promise<Exploration> {
+async function requestJson<T>(path: string, payload?: object, signal?: AbortSignal): Promise<T> {
   let response: Response
   try {
     response = await fetch(path, payload ? {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-    } : {})
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal,
+    } : { signal })
   } catch {
     throw new LoadError('offline', '网络连接中断，请检查网络后重试。')
   }
@@ -978,6 +982,73 @@ async function requestSnapshot(path: string, payload?: object): Promise<Explorat
   } catch {
     throw new LoadError('bad-response', '服务返回的数据无法读取，请稍后重试。')
   }
+}
+
+function requestSnapshot(path: string, payload?: object): Promise<Exploration> {
+  return requestJson<Exploration>(path, payload)
+}
+
+function proactiveStorageKey(id: string) {
+  return `prism.proactive:${id}`
+}
+
+function readStoredProactive(key: string): string | undefined {
+  try {
+    return sessionStorage.getItem(key) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+function rememberProactive(id: string, requestId: string, legacyKey?: string) {
+  pendingProactive = { explorationId: id, requestId }
+  try {
+    sessionStorage.setItem(proactiveStorageKey(id), requestId)
+    if (legacyKey) sessionStorage.removeItem(legacyKey)
+  } catch {
+    // The in-memory attempt still supports retries on this page.
+  }
+}
+
+function clearProactive(id: string, requestId: string) {
+  if (pendingProactive?.explorationId === id && pendingProactive.requestId === requestId) pendingProactive = undefined
+  const key = proactiveStorageKey(id)
+  try {
+    if (sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key)
+  } catch {
+    // Storage can be disabled.
+  }
+}
+
+function findProactive(id: string): string | undefined {
+  return pendingProactive?.explorationId === id ? pendingProactive.requestId : readStoredProactive(proactiveStorageKey(id))
+}
+
+async function checkProactive(id: string, requestId: string): Promise<ProactiveResearchStatus> {
+  const result = await requestJson<ProactiveResearchStatus>(
+    `/api/v1/explorations/${encodeURIComponent(id)}/tasks/proactive/${encodeURIComponent(requestId)}`,
+    undefined,
+    AbortSignal.timeout(5000),
+  )
+  if (result.accepted) clearProactive(id, requestId)
+  return result
+}
+
+async function loadExploration(id: string): Promise<Exploration> {
+  const path = '/api/v1/explorations/' + encodeURIComponent(id)
+  const pending = findProactive(id)
+  if (pending) {
+    // Keep the request ID for a later confirmation while restoring task controls.
+    const status = await checkProactive(id, pending).catch(() => undefined)
+    return status?.exploration ?? requestSnapshot(path)
+  }
+  const data = await requestSnapshot(path)
+  const legacyKey = `${proactiveStorageKey(id)}:${data.condition_version}:${data.graph_version}`
+  const legacy = readStoredProactive(legacyKey)
+  if (!legacy) return data
+  rememberProactive(id, legacy, legacyKey)
+  const status = await checkProactive(id, legacy).catch(() => undefined)
+  return status?.exploration ?? data
 }
 
 function adopt(data: Exploration) {
@@ -1086,9 +1157,13 @@ function regenerateWithCurrentConditions() {
 
 async function submitAction(suffix: string, payload: object): Promise<boolean> {
   if (!snapshot.value || busy.value) return false
+  const id = snapshot.value.id
+  const generation = workspaceGeneration
   busy.value = true
   try {
-    applySnapshot(await requestSnapshot(`/api/v1/explorations/${encodeURIComponent(snapshot.value.id)}/${suffix}`, payload))
+    const updated = await requestSnapshot(`/api/v1/explorations/${encodeURIComponent(id)}/${suffix}`, payload)
+    if (generation !== workspaceGeneration || snapshot.value?.id !== id) return false
+    applySnapshot(updated)
     return true
   } catch (cause) {
     showConditionNotice(cause instanceof Error ? cause.message : '提交失败，请重试。')
@@ -1114,6 +1189,53 @@ async function researchAction() {
   } else if (researchQuery.value.trim()) {
     stopConfirmOpen.value = false
     await submitAction('tasks', { query: researchQuery.value.trim(), base_condition_version: data.condition_version })
+  }
+}
+
+async function startProactiveResearch() {
+  const data = snapshot.value
+  if (fixture || !data || busy.value || taskActive.value || submittingConditions.value) return
+  let requestId = findProactive(data.id)
+  if (!requestId) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    requestId = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+    rememberProactive(data.id, requestId)
+  }
+  const payload: StartProactiveResearch = {
+    request_id: requestId,
+    base_condition_version: data.condition_version,
+    base_graph_version: data.graph_version,
+  }
+  const generation = workspaceGeneration
+  const sameWorkspace = () => generation === workspaceGeneration && snapshot.value?.id === data.id
+  busy.value = true
+  try {
+    const updated = await requestSnapshot(`/api/v1/explorations/${encodeURIComponent(data.id)}/tasks/proactive`, payload)
+    clearProactive(data.id, requestId)
+    if (sameWorkspace()) applySnapshot(updated)
+  } catch (cause) {
+    if (!sameWorkspace()) return
+    if (cause instanceof LoadError && cause.status === 409) {
+      const refreshed = await refreshSnapshot().catch(() => undefined)
+      if (!sameWorkspace()) return
+      if (refreshed) {
+        showConditionNotice(taskActive.value ? '已有补查任务在运行。' : '已同步最新条件和地图，请确认后再发起主动补查。')
+        return
+      }
+    } else if (cause instanceof LoadError && (cause.status === undefined || cause.status === 408 || cause.status >= 500)) {
+      try {
+        const checked = await checkProactive(data.id, requestId)
+        if (!sameWorkspace()) return
+        applySnapshot(checked.exploration)
+        if (checked.accepted) return
+      } catch {
+        if (!sameWorkspace()) return
+        scheduleRetry()
+      }
+    }
+    showConditionNotice(cause instanceof Error ? cause.message : '提交失败，请重试。')
+  } finally {
+    busy.value = false
   }
 }
 
@@ -2028,6 +2150,7 @@ onBeforeUnmount(() => {
             <div class="task-state" role="status" aria-live="polite">
               <span class="task-indicator" :class="`task-${snapshot.task.status}`"></span>
               <span>{{ statusLabels[snapshot.task.status] }}</span>
+              <span v-if="snapshot.task.trigger === 'proactive'" class="task-version">主动补查</span>
               <span v-if="taskActive" class="task-elapsed">已运行 {{ elapsedLabel }}</span>
               <span class="task-version">条件 v{{ snapshot.task.condition_version }}</span>
             </div>
@@ -2079,6 +2202,15 @@ onBeforeUnmount(() => {
             <button type="submit" :disabled="busy || (!taskActive && !researchQuery.trim())">{{ taskActive ? '停止补查' : '发起补查' }}</button>
           </form>
           <p v-if="!fixture" class="task-form-note">发起补查会检索新材料并改写地图，不只是问答。</p>
+          <div v-if="!fixture" class="task-proactive">
+            <button
+              class="task-retry"
+              type="button"
+              :disabled="busy || taskActive || submittingConditions"
+              @click="startProactiveResearch"
+            >主动补查一次</button>
+            <p class="task-form-note">按当前条件选择一个研究目标，检索并补充地图。</p>
+          </div>
         </aside>
       </section>
 
@@ -3528,7 +3660,9 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .task-result-note { margin: 0; color: #aab2aa; font-size: 11px; }
 .task-failure-title { margin: 0; color: #ff735e; font-size: 12px; font-weight: 600; }
 .task-retry { align-self: flex-start; margin-top: 2px; padding: 5px 10px; border: 1px solid #55635d; background: transparent; color: #cfd8d0; font: inherit; font-size: 12px; cursor: pointer; }
-.task-retry:hover { border-color: #d1ff45; color: #d1ff45; }
+.task-proactive { display: grid; gap: 4px; justify-items: start; }
+.task-retry:hover:not(:disabled) { border-color: #d1ff45; color: #d1ff45; }
+.task-retry:disabled { opacity: .55; cursor: not-allowed; }
 .task-confirm { padding: 9px 11px; border: 1px solid #6b5a2a; background: #241f14; }
 .task-confirm p { margin: 0 0 8px; color: #e3c46a; font-size: 12px; line-height: 1.5; }
 .task-confirm-actions { display: flex; gap: 8px; }
