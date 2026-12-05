@@ -8,5 +8,5 @@ export default defineConfig(({ mode }) => ({
   publicDir: mode === 'fixture'
     ? fileURLToPath(new URL('../../contracts/examples', import.meta.url))
     : false,
-  server: { proxy: { '/api': 'http://127.0.0.1:8000' } },
+  server: { proxy: { '/api': process.env.PRISM_API_ORIGIN || 'http://127.0.0.1:8000' } },
 }))
