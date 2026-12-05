@@ -75,6 +75,45 @@ def test_retries_invalid_format_or_citation_once(invalid: str):
     assert model.await_count == 2
 
 
+TYPO_MATERIAL = Source(
+    id="fixture:typo",
+    provider="fixture",
+    title="混合文字材料",
+    author=None,
+    url=None,
+    text="请用苏格라底式对话，先自己尝试。",
+    text_scope="excerpt",
+)
+
+
+def test_retry_shows_previous_output_and_hints_at_the_exact_mismatch():
+    invalid = json.dumps({
+        "points": [point(
+            source_id=TYPO_MATERIAL.id,
+            quote="请用苏格拉底式对话，先自己尝试。",
+        )],
+    })
+    valid = json.dumps({
+        "points": [point(
+            source_id=TYPO_MATERIAL.id,
+            quote="请用苏格라底式对话，先自己尝试。",
+        )],
+    })
+    model = AsyncMock(side_effect=[invalid, valid])
+
+    nodes = asyncio.run(extract_points([TYPO_MATERIAL], model))
+
+    assert len(nodes) == 1
+    assert model.await_count == 2
+    retry_messages = model.await_args_list[1].args[0]
+    assert retry_messages[-2] == {"role": "assistant", "content": invalid}
+    feedback = retry_messages[-1]["content"]
+    assert TYPO_MATERIAL.id in feedback
+    assert "苏格라底" in feedback
+    assert "逐字" in feedback
+    assert "错别字" in feedback
+
+
 def test_exhausted_retries_return_clear_error():
     model = AsyncMock(return_value="incomplete JSON")
     with pytest.raises(ExtractionError, match="连续两次校验失败"):

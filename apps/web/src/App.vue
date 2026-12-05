@@ -13,6 +13,7 @@ import { diffGraph } from './map/diff'
 import {
   canvasHeightFor,
   clampZoom,
+  descendantsOf,
   edgePath as buildEdgePath,
   fitZoom,
   hiddenCountFor,
@@ -705,6 +706,28 @@ function resetPositions() {
   gsap.delayedCall(0.62, () => rebuildDraggables())
 }
 
+function revealNode(nodeId: string): boolean {
+  const node = nodeById.value.get(nodeId)
+  if (!node) return false
+  let changed = false
+  if (hiddenNodeIds.value.has(nodeId)) {
+    const edges = snapshot.value?.edges ?? []
+    const next = new Set(collapsedIds.value)
+    for (const collapsedId of collapsedIds.value) {
+      if (descendantsOf(collapsedId, edges).includes(nodeId)) {
+        next.delete(collapsedId)
+        changed = true
+      }
+    }
+    if (changed) collapsedIds.value = next
+  }
+  if (overLimitNodeIds.value.has(nodeId)) {
+    expandedLayers.value = new Set([...expandedLayers.value, node.basis])
+    changed = true
+  }
+  return changed
+}
+
 function selectNode(nodeId: string) {
   selectedId.value = nodeId
 }
@@ -862,7 +885,10 @@ function dismissNextStep(id: string) {
 async function useCardAction(card: NextStepCardData, action: CardAction) {
   if (action.kind === 'ask') {
     if (!card.ask || !card.node_id || !nodeById.value.has(card.node_id)) return
-    if (card.node_id !== selectedId.value) {
+    // The target can be behind a folded branch or beyond the per-layer preview.
+    // A card action must bring it on screen, not only change the hidden selection.
+    const revealed = revealNode(card.node_id)
+    if (revealed || card.node_id !== selectedId.value) {
       selectNode(card.node_id)
       await nextTick()
     }

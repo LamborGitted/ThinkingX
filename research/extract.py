@@ -27,7 +27,9 @@ counterexample（分歧或反例）。仅提取与问题相关、有材料依据
 只把引用原句直接支持的内容标为 source，不额外添加效果、因果或普遍性判断。
 basis=source 表示材料明确表达的内容，至少引用一条材料原句。
 basis=inference 表示你的推断，需明确表达其不确定性，可附上推断依据。
-每个引用都必须使用提供的 id，quote 必须逐字来自对应材料的 text。
+每个引用都必须使用提供的 id，quote 必须逐字照录对应材料 text 中的连续字符，
+包括原文的错别字、异体字、混合文字（例如韩文/日文字符）和标点；
+不要按常见写法纠正、替换、补全或改写。若无法确认整句，改用材料中确定存在的更短连续原句。
 无可用观点时，返回 {"points":[]}。"""
 
 NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -116,6 +118,26 @@ class ChatCompletionsModel:
         return content
 
 
+def _quote_mismatch_feedback(source_id: str, quote: str, source_text: str) -> str:
+    """Point at the first differing character so a retry can copy the exact text."""
+    prefix = 0
+    for expected, actual in zip(source_text, quote):
+        if expected != actual:
+            break
+        prefix += 1
+    start = max(0, prefix - 30)
+    end = min(len(source_text), prefix + 70)
+    snippet = source_text[start:end]
+    shown_quote = quote if len(quote) <= 120 else quote[:117] + "..."
+    return (
+        f"引用 {source_id} 的句子没有在材料中找到：{shown_quote!r}。"
+        f"材料在该位置附近的原文是：{snippet!r}。"
+        "quote 必须逐字照录材料 text 中的连续字符，包括原文的错别字、异体字、"
+        "混合文字（例如韩文/日文字符）和标点；不要按常见写法纠正、替换、补全或改写。"
+        "若无法确认整句，请改用材料中确定存在的更短连续原句。"
+    )
+
+
 def validated_nodes(extraction: Extraction, source_texts: dict[str, str]) -> list[Node]:
     nodes: dict[str, Node] = {}
     for point in extraction.points:
@@ -123,8 +145,20 @@ def validated_nodes(extraction: Extraction, source_texts: dict[str, str]) -> lis
             raise InvalidModelOutput("来源观点缺少引用")
         for citation in point.citations:
             quote = " ".join(citation.quote.split())
-            if citation.source_id not in source_texts or quote not in source_texts[citation.source_id]:
-                raise InvalidModelOutput("引用编号或原句与材料不符")
+            source_text = source_texts.get(citation.source_id)
+            if source_text is None:
+                raise InvalidModelOutput(
+                    "引用编号或原句与材料不符",
+                    retry_feedback=(
+                        f"引用了不存在的材料编号 {citation.source_id}。"
+                        "只能使用输入 sources 中的 id，并从对应材料里选取原句。"
+                    ),
+                )
+            if quote not in source_text:
+                raise InvalidModelOutput(
+                    "引用编号或原句与材料不符",
+                    retry_feedback=_quote_mismatch_feedback(citation.source_id, quote, source_text),
+                )
 
         source_ids = list(dict.fromkeys(citation.source_id for citation in point.citations))
         identity = json.dumps([point.kind, point.basis, point.text, sorted(source_ids)], ensure_ascii=False)
@@ -153,8 +187,10 @@ async def generate_validated[T](
     ]
     for attempt in range(2):
         feedback = ""
+        content = ""
         try:
-            result = parse_result(await model(messages))
+            content = await model(messages)
+            result = parse_result(content)
             if validate_result is not None:
                 await validate_result(result)
             return result
@@ -164,10 +200,12 @@ async def generate_validated[T](
             error = str(exc)
             feedback = exc.retry_feedback
         if attempt == 0:
-            messages = [
-                *messages,
-                {"role": "user", "content": f"上次输出校验失败（{error}），请按要求重输完整 JSON。{feedback}"},
-            ]
+            retry = [*messages]
+            if content:
+                # The model must see the exact quote it produced to correct it.
+                retry.append({"role": "assistant", "content": content})
+            retry.append({"role": "user", "content": f"上次输出校验失败（{error}），请按要求重输完整 JSON。{feedback}"})
+            messages = retry
     raise ExtractionError(f"模型输出连续两次校验失败（{error}）")
 
 
