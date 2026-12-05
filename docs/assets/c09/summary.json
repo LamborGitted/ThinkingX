@@ -1,0 +1,237 @@
+{
+  "date": "2026-12-01",
+  "timezone": "Asia/Shanghai",
+  "commit": "3f51a88",
+  "owner": "C",
+  "overall": "partial: successful real increment; original target failed twice; C09 not accepted",
+  "baseline": {
+    "pytest": {
+      "passed": 117,
+      "warnings": 1
+    },
+    "build": "passed",
+    "web_interaction": {
+      "passed": 20
+    },
+    "web_unit": {
+      "passed": 14
+    }
+  },
+  "initial": {
+    "http": 201,
+    "seconds": 33.016,
+    "sources": 5,
+    "nodes": 16,
+    "edges": 18,
+    "condition_version": 1,
+    "graph_version": 1
+  },
+  "dialogue": {
+    "http": 200,
+    "seconds": 6.901,
+    "intent": "explain",
+    "citations": 2,
+    "quotes_found_in_saved_excerpts": true
+  },
+  "conditions": {
+    "http": 200,
+    "condition_version": 2,
+    "graph_version": 2,
+    "review_nodes": 10
+  },
+  "failed_supplements": [
+    {
+      "seconds": 18.245,
+      "task": {
+        "id": "796139667e5e4cb89559a5420d36148b",
+        "query": "高中生 AI 提示式辅导 概念理解 独立作答 学习效果",
+        "detail": "模型输出连续两次校验失败（引用编号或原句与材料不符）",
+        "status": "failed",
+        "condition_version": 2
+      },
+      "graph_version": 2,
+      "delta": {
+        "nodes": 0,
+        "edges": 0,
+        "sources": 0
+      },
+      "position": {
+        "before": {
+          "left": 507,
+          "top": 86
+        },
+        "after": {
+          "left": 507,
+          "top": 86
+        }
+      },
+      "selection_preserved": true
+    },
+    {
+      "seconds": 16.995,
+      "task": {
+        "id": "892b5d562fae499f9520e5fe2a98a6ea",
+        "query": "高中生 AI 提示式辅导 概念理解 独立作答 学习效果",
+        "detail": "模型输出连续两次校验失败（引用编号或原句与材料不符）",
+        "status": "failed",
+        "condition_version": 2
+      },
+      "graph_version": 2,
+      "delta": {
+        "nodes": 0,
+        "edges": 0,
+        "sources": 0
+      },
+      "position": {
+        "before": {
+          "left": 507,
+          "top": 86
+        },
+        "after": {
+          "left": 507,
+          "top": 86
+        }
+      },
+      "selection_preserved": true
+    }
+  ],
+  "successful_supplement": {
+    "seconds": 13.975,
+    "task": {
+      "id": "a281d14f22904ca3bdf6b4d303783510",
+      "query": "高中生 AI 作文 提纲 素材 独立写作",
+      "status": "completed",
+      "condition_version": 2
+    },
+    "graph_version": 3,
+    "delta": {
+      "nodes": 2,
+      "edges": 2,
+      "sources": 1
+    },
+    "position": {
+      "before": {
+        "left": 507,
+        "top": 86
+      },
+      "after": {
+        "left": 507,
+        "top": 86
+      }
+    },
+    "selection_preserved": true,
+    "delta_strip": 1
+  },
+  "controls": [
+    {
+      "step": "stale-conditions",
+      "status": 409,
+      "conflict": "condition_version",
+      "body": {
+        "detail": "条件已更新，请重新载入探索"
+      }
+    },
+    {
+      "step": "stale-dialogue",
+      "status": 409,
+      "body": {
+        "detail": "条件已更新，请重新载入探索后再提问"
+      }
+    },
+    {
+      "step": "unknown-node",
+      "status": 422,
+      "body": {
+        "detail": "所选节点不存在"
+      }
+    },
+    {
+      "step": "unknown-exploration",
+      "status": 404
+    },
+    {
+      "step": "active-dedup",
+      "status": 202,
+      "same_task_id": true,
+      "task_id": "36b0465c0eec4f8489f05d2112e38279"
+    },
+    {
+      "step": "parallel-task-rejected",
+      "status": 409,
+      "body": {
+        "detail": "请先停止当前任务"
+      }
+    },
+    {
+      "step": "stop",
+      "status": 200,
+      "task": {
+        "id": "36b0465c0eec4f8489f05d2112e38279",
+        "query": "高中生 AI 错题复盘 先自己尝试",
+        "detail": "已停止补查",
+        "status": "cancelled",
+        "condition_version": 2
+      },
+      "graph_unchanged": true
+    },
+    {
+      "step": "late-write-window",
+      "seconds": 35,
+      "status": "cancelled",
+      "graph_unchanged": true
+    },
+    {
+      "step": "reload",
+      "nodes": 16,
+      "dialogues": 1,
+      "task": "cancelled",
+      "conditions": {
+        "学习目标": "理解概念",
+        "使用方式": "先尝试，再看提示"
+      }
+    }
+  ],
+  "configuration_failure": [
+    {
+      "step": "missing-secret-create",
+      "status": 503,
+      "body": {
+        "detail": "服务端尚未配置 ZHIHU_ACCESS_SECRET"
+      },
+      "input_preserved": true,
+      "button_enabled": true
+    },
+    {
+      "step": "missing-secret-task",
+      "status": "failed",
+      "detail": "服务端尚未配置 ZHIHU_ACCESS_SECRET",
+      "graph_unchanged": true,
+      "visible_failure": "服务端还没配置检索或模型\n\n配置 ZHIHU_ACCESS_SECRET 与模型地址后重启服务。\n\n按同样的问题重试",
+      "retry_visible": true
+    }
+  ],
+  "restart": {
+    "step": "restart-recovery",
+    "status": 200,
+    "snapshot_equal": true,
+    "condition_version": 2,
+    "graph_version": 3,
+    "nodes": 18,
+    "edges": 20,
+    "sources": 6,
+    "dialogues": 1,
+    "task_status": "completed"
+  },
+  "mobile": {
+    "width": 390,
+    "nodes": 18,
+    "overflow": 0,
+    "page_errors": []
+  },
+  "original_page": {
+    "url": "https://zhuanlan.zhihu.com/p/2101043368071532876",
+    "http": 403,
+    "full_text_verified": false
+  },
+  "live_empty_result": "not observed; unique probe returned 5 materials; controlled tests passed"
+}

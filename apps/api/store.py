@@ -1,4 +1,5 @@
 """SQLite snapshots. Read, check and replace under one write transaction."""
+from errno import EACCES, EAGAIN, EWOULDBLOCK
 import json
 import os
 import sqlite3
@@ -18,9 +19,37 @@ class StoredConditionAnalysis(WireModel):
     condition_review_ids: set[str]
 
 
+def database_path() -> Path:
+    return Path(os.getenv("PRISM_DB_PATH") or ".local/prism.sqlite3").resolve()
+
+
+@contextmanager
+def own_database() -> Iterator[None]:
+    path = database_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(path.name + ".prism.lock")
+    # Leave the lock file in place so every process opens the same lock.
+    with lock_path.open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in {EACCES, EAGAIN, EWOULDBLOCK}:
+                raise
+            raise RuntimeError(f"数据库已有 Prism API 在使用：{path}") from exc
+        yield
+
+
 @contextmanager
 def connection() -> Iterator[sqlite3.Connection]:
-    path = Path(os.getenv("PRISM_DB_PATH") or ".local/prism.sqlite3")
+    path = database_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS explorations (id TEXT PRIMARY KEY, snapshot TEXT NOT NULL)")

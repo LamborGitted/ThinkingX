@@ -4,15 +4,15 @@ Prism 把知乎材料整理成一张**可以追溯原文的观点地图**：每�
 
 ![认知地图：问题、来源、推断三列分层，关系带箭头与图例](docs/assets/a02/desktop-map.png)
 
-> **当前状态**：A 侧交互到 A10，B 侧到 B09，C 侧到 C06。真实链路（知乎检索 → 抽取 → 建图 → 条件 → 追问 → 补查）已有联调记录。主动补查的真实服务复验仍依赖可用的模型接口。
+> **当前状态**：导览、动态卡片和主动补查已接入。真实知乎与模型链路已有联调记录。C09 仍需复验主动补查、引用可靠性、卡片定位和来源访问。启动与严格验收见[本地验证](docs/本地验证.md)。
 
 ## 进度
 
 | 开发线 | 已完成 | 进行中 / 未开始 |
 | --- | --- | --- |
-| A 界面与交互 | A01–A10 全部有实现，A08 已接入动态卡片 | 主题收敛 |
+| A 界面与交互 | A01–A11 已实现，包含动态卡片与首次使用导览 | 主题收敛 |
 | B 研究引擎 | B01–B09：抽取、初始地图、对话、条件分析、补查增量、动态卡片、主动补查 | B10 研究质量检查 |
-| C 来源与服务 | C01–C05：知乎检索、探索/条件/对话/任务接口、SQLite 持久化 | C06 收尾、C07 进度事件、C08 通用补丁校验、C09 部署、C10 验收材料 |
+| C 来源与服务 | C01–C05 已有实现，C06 生命周期与 C08 合图保护已有测试 | C07 进度事件、C08 通用化、C09 严格联调、C10 演示交接 |
 
 任务口径与验收标准见 [docs/tasks.md](docs/tasks.md)。
 
@@ -67,18 +67,28 @@ npm --prefix apps/web ci
 npm --prefix apps/web run dev
 ```
 
-只想用一个地址展示（真实后端，不走开发服务器）：
+也可以保留已启动的后端，另开终端运行生产预览：
 
 ```sh
 npm --prefix apps/web run build
 npm --prefix apps/web run preview   # http://127.0.0.1:5178/
 ```
 
-`preview` 已把 `/api` 代理到 `127.0.0.1:8000`，前后端同源。前端两种模式的细节、密钥与排错见 [apps/web/README.md](apps/web/README.md)。
+`preview` 和 `dev` 默认将 `/api` 代理到 `127.0.0.1:8000`。后端使用其它端口时，启动前端前设置 `PRISM_API_ORIGIN`。前端运行方式和排错见 [apps/web/README.md](apps/web/README.md)。
 
 打开页面后，在搜索框输入问题按回车（或点右侧箭头）开始。搜索最多五条知乎材料，校验模型引用后建图；无材料时保存带资料缺口的地图。请求失败会保留输入，可重试。
 
-成功后地址中的 `?exploration=…` 指向这份地图。刷新或重启服务可恢复地图、条件、追问及任务；默认数据库是 `.local/prism.sqlite3`，可用 `PRISM_DB_PATH` 指定。首版使用单个服务进程；服务重启中断的任务标为失败，可手动重试。
+成功后地址中的 `?exploration=…` 指向这份地图。刷新或重启服务可恢复地图、条件、追问及任务。默认数据库是 `.local/prism.sqlite3`，可用 `PRISM_DB_PATH` 指定。每个数据库同一时间由一个 API 进程使用。服务重启中断的任务会标为失败，可手动重试。
+
+### 一条命令启动真实演示
+
+完成上述依赖安装和 `.env` 配置后：
+
+```sh
+npm --prefix apps/web run demo
+```
+
+入口为 `http://127.0.0.1:15173/`，API 为 `http://127.0.0.1:18000`，数据库独立保存在 `.local/demo/prism.sqlite3`。Ctrl+C 停止本次服务，不删除数据、不接管已有服务。端口占用时退出；可通过 `PRISM_API_PORT`、`PRISM_WEB_PORT` 换端口。完整演示步骤与已知限制见 [C09 严格验收与演示](docs/C09-严格验收与演示.md)。
 
 ## 主要接口
 
@@ -148,12 +158,13 @@ npm --prefix apps/web run contracts
 ## 验证
 
 ```sh
-uv run --locked pytest                          # 123 条：契约、交接、后端、知乎
+uv run --locked pytest                          # 受控后端测试，不代表真实上游成功
 npm --prefix apps/web run build                 # vue-tsc + vite build
-npm --prefix apps/web test                      # 29 条交互用例（Playwright）
-npm --prefix apps/web run test:unit             # 19 条布局/折叠/差分/视图控制单测（Vitest）
-npm --prefix apps/web run test:acceptance       # 六步验收：起 fixture 服务、断言、截图
-npm --prefix apps/web run test:api              # 真实后端冒烟（需先起 uvicorn + dev）
+npm --prefix apps/web test                      # Playwright 交互回归，含受控 FastAPI 主动补查
+npm --prefix apps/web run test:unit             # 布局、导览等单测
+npm --prefix apps/web run test:acceptance        # fixture 六步交互与截图
+npm --prefix apps/web run test:api:check         # 真实验收代码类型检查
+PRISM_LIVE=1 npm --prefix apps/web run test:api  # 显式开启真实调用；自启隔离服务，失败不跳过
 ```
 
 浏览器实测与逐张截图：
@@ -174,12 +185,12 @@ npm --prefix apps/web run test:api              # 真实后端冒烟（需先起
 
 | 优先级 | 事项 | 负责 | 依赖 |
 | --- | --- | --- | --- |
-| P0 | 模型接口可达（换 base URL 或中转） | C | 外部网络 |
-| P0 | `Task.result` / `Task.stage` / `conditions/preview` 契约 | C | 讨论确认 |
-| P1 | B08 真实服务联调 | B、C | 模型接口可达 |
+| P1 | 严格真实验收：原失败目标、取消与恢复、问题复验 | C 统筹，A/B 修各自模块 | `.env` 配置与上游可用 |
+| P1 | `Task.result` / `Task.stage` 等共享契约对齐 | C 维护，A/B 确认样例 | 明确阶段、错误和结果语义 |
+| P1 | B08 隐藏节点定位与研究输出质量 | A、B；C 复验 | 已合并动态卡片 |
 | P1 | 主题收敛 | A | 需要一次带像素基线的迁移 |
 | P1 | C07 进度事件、C08 通用补丁校验 | C | R3 / R7 |
-| P2 | C09 演示环境、C10 验收材料 | C | P0 |
+| P2 | C09 问题闭环、C10 队友从空白环境启动 | C | 严格验收与演示说明 |
 
 ## 已知限制
 

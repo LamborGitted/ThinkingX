@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from apps.api import explorations, store
-from apps.api.main import app
+from apps.api.main import app, demo
 from contracts.models import GraphPatch, Node, Source
 from contracts.ports import SearchError
 from research.conditions import ConditionImpact, ReviewItem, SearchDirection
@@ -37,7 +37,7 @@ def model_reply(messages):
 
 
 @pytest.fixture
-def api(tmp_path, monkeypatch):
+def api(tmp_path, monkeypatch, restart_api):
     monkeypatch.setenv("PRISM_DB_PATH", str(tmp_path / "prism.db"))
     monkeypatch.setenv("ZHIHU_ACCESS_SECRET", "test")
     monkeypatch.setenv("PRISM_MODEL_BASE_URL", "https://model.test/v1")
@@ -61,13 +61,32 @@ def api(tmp_path, monkeypatch):
 
     app.dependency_overrides[explorations.client] = http
     try:
-        with TestClient(app) as client:
-            yield client
+        yield restart_api()
     finally:
         app.dependency_overrides.pop(explorations.client)
 
 
-def test_create_restore_message_and_concurrent_conditions(api):
+def test_database_owner_rejects_second_start_before_recovering_tasks(tmp_path, monkeypatch):
+    monkeypatch.setenv("PRISM_DB_PATH", str(tmp_path / "prism.db"))
+    saved = demo()
+    assert saved.task is not None
+    saved.task.status = "running"
+    path = f"{PATH}/{saved.id}"
+
+    with TestClient(app) as first:
+        store.save_new(saved)
+        with pytest.raises(RuntimeError, match="数据库已有 Prism API 在使用"):
+            with TestClient(app):
+                pytest.fail("A second API must not start with the same database")
+        assert first.get(path).json()["task"]["status"] == "running"
+
+    with TestClient(app) as restarted:
+        task = restarted.get(path).json()["task"]
+        assert task["status"] == "failed"
+        assert "服务重启中断了补查" in task["detail"]
+
+
+def test_create_restore_message_and_concurrent_conditions(api, restart_api):
     r = api.post(PATH, json={"question": "  怎样学习？  ", "conditions": {"目标": "理解"}})
     assert r.status_code == 201
     saved = r.json()
@@ -90,8 +109,7 @@ def test_create_restore_message_and_concurrent_conditions(api):
         accepted, conflict = sorted(pool.map(edit, ["A", "B"]), key=lambda response: response.status_code)
     assert accepted.status_code == 200 and conflict.status_code == 409
     assert conflict.headers["X-Prism-Conflict"] == "condition_version"
-    with TestClient(app) as restarted:
-        restored = restarted.get(path).json()
+    restored = restart_api().get(path).json()
     assert restored["messages"] == [{"text": "为什么？", "node_id": node, "condition_version": 1}]
     assert restored["condition_version"] == 2
     assert restored["nodes"] == saved["nodes"]
@@ -170,7 +188,7 @@ def test_stop_prevents_late_write(api, monkeypatch):
     assert final["next_step_cards"] == saved["next_step_cards"]
 
 
-def test_proactive_uses_the_current_search_direction_and_replays_after_completion(api, monkeypatch):
+def test_proactive_uses_the_current_search_direction_and_replays_after_completion(api, monkeypatch, restart_api):
     saved = api.post(PATH, json={"question": "怎样学习？"}).json()
     path = f"{PATH}/{saved['id']}"
     direction = "考前限时复盘 提示时机"
@@ -221,28 +239,28 @@ def test_proactive_uses_the_current_search_direction_and_replays_after_completio
     task = response.json()["task"]
     assert task["status"] == "running" and task["trigger"] == "proactive" and task["query"] == direction
 
-    with TestClient(app) as restarted:
-        completed = restarted.get(path).json()
-        assert completed["task"]["status"] == "completed"
-        assert completed["graph_version"] == current["graph_version"] + 1
-        assert completed["nodes"][-1]["text"] == excerpt
-        assert completed["sources"][-1]["id"] == material.id
-        assert restarted.get(status_path).json() == {"accepted": True, "exploration": completed}
-        discovery = next(card for card in completed["next_step_cards"] if card["kind"] == "discovery")
-        assert excerpt in discovery["body"]
-        replay = restarted.post(path + "/tasks/proactive", json=payload)
-        assert replay.status_code == 202 and replay.json() == completed
-        assert calls == [(direction, 4)]
+    restarted = restart_api()
+    completed = restarted.get(path).json()
+    assert completed["task"]["status"] == "completed"
+    assert completed["graph_version"] == current["graph_version"] + 1
+    assert completed["nodes"][-1]["text"] == excerpt
+    assert completed["sources"][-1]["id"] == material.id
+    assert restarted.get(status_path).json() == {"accepted": True, "exploration": completed}
+    discovery = next(card for card in completed["next_step_cards"] if card["kind"] == "discovery")
+    assert excerpt in discovery["body"]
+    replay = restarted.post(path + "/tasks/proactive", json=payload)
+    assert replay.status_code == 202 and replay.json() == completed
+    assert calls == [(direction, 4)]
 
-        new_request = {**payload, "request_id": uuid4().hex, "base_graph_version": completed["graph_version"]}
-        next_task = restarted.post(path + "/tasks/proactive", json=new_request).json()["task"]
-        assert next_task["id"] != task["id"]
-        later = restarted.get(status_path).json()
-        assert later["accepted"] and later["exploration"]["task"]["id"] == next_task["id"]
-        other = restarted.get(path + "/tasks/proactive/" + uuid4().hex).json()
-        assert not other["accepted"] and other["exploration"] == later["exploration"]
-        assert restarted.post(path + "/tasks/proactive", json=payload).json()["task"]["id"] == next_task["id"]
-        assert calls == [(direction, 4), (direction, 4)]
+    new_request = {**payload, "request_id": uuid4().hex, "base_graph_version": completed["graph_version"]}
+    next_task = restarted.post(path + "/tasks/proactive", json=new_request).json()["task"]
+    assert next_task["id"] != task["id"]
+    later = restarted.get(status_path).json()
+    assert later["accepted"] and later["exploration"]["task"]["id"] == next_task["id"]
+    other = restarted.get(path + "/tasks/proactive/" + uuid4().hex).json()
+    assert not other["accepted"] and other["exploration"] == later["exploration"]
+    assert restarted.post(path + "/tasks/proactive", json=payload).json()["task"]["id"] == next_task["id"]
+    assert calls == [(direction, 4), (direction, 4)]
 
 
 def test_proactive_coalesces_concurrent_starts_and_can_be_stopped(api, monkeypatch):
@@ -346,7 +364,7 @@ def test_proactive_documents_version_and_handled_task_conflicts(api):
 
 
 @pytest.mark.parametrize("second_failure", [None, 429, 504])
-def test_conditions_guide_research_and_persist_new_evidence(api, monkeypatch, second_failure):
+def test_conditions_guide_research_and_persist_new_evidence(api, monkeypatch, second_failure, restart_api):
     saved = api.post(PATH, json={"question": "怎样学习？"}).json()
     path = f"{PATH}/{saved['id']}"
     point = next(node for node in saved["nodes"] if node["basis"] == "source")
@@ -396,9 +414,9 @@ def test_conditions_guide_research_and_persist_new_evidence(api, monkeypatch, se
     condition_card = next(card for card in updated["next_step_cards"] if card["kind"] == "condition")
     assert "考前查漏补缺" in condition_card["body"] and "限时复盘" in condition_card["body"]
     assert api.post(path + "/tasks", json={"query": "补查", "base_condition_version": 1}).status_code == 409
-    with TestClient(app) as restarted:
-        assert restarted.post(path + "/tasks", json={"query": "补查", "base_condition_version": 2}).status_code == 202
-        after = restarted.get(path).json()
+    restarted = restart_api()
+    assert restarted.post(path + "/tasks", json={"query": "补查", "base_condition_version": 2}).status_code == 202
+    after = restarted.get(path).json()
     assert searches == [("补查", 4), (followup, 3 if second_failure else 4)]
     assert after["task"]["status"] == "completed"
     assert "原依据未覆盖限时复盘" in after["task"]["detail"]
@@ -417,10 +435,10 @@ def test_conditions_guide_research_and_persist_new_evidence(api, monkeypatch, se
     assert excerpt in discovery["body"] and excerpt in discovery["ask"]
     assert excerpt in discovery["query"] and "考前查漏补缺" in discovery["query"]
     assert {action["kind"] for action in discovery["actions"]} == {"ask", "research"}
-    assert api.get(path).json()["next_step_cards"] == after["next_step_cards"]
+    assert restarted.get(path).json()["next_step_cards"] == after["next_step_cards"]
 
 
-def test_condition_review_flags_clear_after_model_recovers(api, monkeypatch):
+def test_condition_review_flags_clear_after_model_recovers(api, monkeypatch, restart_api):
     saved = api.post(PATH, json={"question": "怎样学习？", "conditions": {"目标": "理解"}}).json()
     path = f"{PATH}/{saved['id']}"
     original = next(node for node in saved["nodes"] if node["basis"] == "source")
@@ -445,10 +463,10 @@ def test_condition_review_flags_clear_after_model_recovers(api, monkeypatch):
     assert not analysis.impact.search_directions
 
     monkeypatch.setenv("PRISM_MODEL_NAME", "test")
-    with TestClient(app) as restarted:
-        restored = restarted.post(path + "/conditions", json={"conditions": {"目标": "理解"}, "base_condition_version": 2})
-        assert restored.status_code == 200
-        assert restarted.get(path).json() == restored.json()
+    restarted = restart_api()
+    restored = restarted.post(path + "/conditions", json={"conditions": {"目标": "理解"}, "base_condition_version": 2})
+    assert restored.status_code == 200
+    assert restarted.get(path).json() == restored.json()
     result = restored.json()
     assert result["conditions"] == {"目标": "理解"}
     assert result["condition_version"] == 3
@@ -547,7 +565,7 @@ def test_cancel_during_second_failed_search_never_uses_first_material(api, monke
         assert after[key] == saved[key]
 
 
-def test_independent_citation_reuses_original_node_and_repeat_has_no_changes(api, monkeypatch):
+def test_independent_citation_reuses_original_node_and_repeat_has_no_changes(api, monkeypatch, restart_api):
     saved = api.post(PATH, json={"question": "怎样学习？"}).json()
     path = f"{PATH}/{saved['id']}"
     point = next(node for node in saved["nodes"] if node["basis"] == "source")
@@ -585,11 +603,11 @@ def test_independent_citation_reuses_original_node_and_repeat_has_no_changes(api
     assert f"《{corroboration.title}》" in card["body"] and point["text"] in card["body"]
     assert point["text"] in card["ask"] and point["text"] in card["query"]
     assert any(action["label"] == "追问这条观点" for action in card["actions"])
-    with TestClient(app) as reloaded:
-        assert reloaded.get(path).json()["next_step_cards"] == after["next_step_cards"]
+    restarted = restart_api()
+    assert restarted.get(path).json()["next_step_cards"] == after["next_step_cards"]
 
-    assert api.post(path + "/tasks", json=body).status_code == 202
-    repeated = api.get(path).json()
+    assert restarted.post(path + "/tasks", json=body).status_code == 202
+    repeated = restarted.get(path).json()
     assert searches == ["核对证据", "核对证据"] and len(extractions) == 1
     assert repeated["task"]["status"] == "completed"
     assert "均已存在" in repeated["task"]["detail"]

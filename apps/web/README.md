@@ -89,7 +89,8 @@ npm run preview          # 预览 dist（API 模式）
 npm test                 # Playwright 交互用例
 npm run test:unit        # Vitest 布局/导览单测
 npm run test:acceptance  # 六步验收 + 截图（fixture）
-npm run test:api         # 真实后端冒烟（需要 5173 + 8000）
+npm run test:api:check   # 严格验收代码类型检查
+PRISM_LIVE=1 npm run test:api  # 自动启动独立服务，调用真实知乎和模型
 ```
 
 本机没有 Playwright 浏览器缓存时，可以用系统 Chrome：
