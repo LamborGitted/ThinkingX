@@ -9,6 +9,7 @@ export default defineConfig({
   timeout: 60_000,
   use: {
     baseURL: process.env.PRISM_API_BASE ?? 'http://localhost:5173',
-    trace: 'retain-on-failure'
+    trace: 'retain-on-failure',
+    channel: process.env.PW_CHANNEL === 'chrome' ? 'chrome' : undefined
   }
 })

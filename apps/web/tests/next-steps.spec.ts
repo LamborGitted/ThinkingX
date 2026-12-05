@@ -155,9 +155,9 @@ test('the condition card lets an empty exploration save its first adopted condit
     base_condition_version: 1,
   })
   await expect(dialog).toHaveCount(0)
-  const adoptedCondition = page.getByRole('button', { name: /适用人群.*高一学生/ })
-  await expect(adoptedCondition).toBeVisible()
+  const adoptedCondition = page.locator('.condition-summary')
+  await expect(adoptedCondition).toContainText('高一学生')
   await page.reload()
-  await expect(adoptedCondition).toBeVisible()
+  await expect(adoptedCondition).toContainText('高一学生')
   await expect(card).toContainText('适用人群「高一学生」')
 })

@@ -6,6 +6,7 @@ import { InertiaPlugin } from 'gsap/InertiaPlugin'
 import type { components } from './api.generated'
 import SourceCard from './components/SourceCard.vue'
 import NextStepCard from './components/NextStepCard.vue'
+import TourCard from './components/TourCard.vue'
 import { ConditionConflictError, ConditionRequestError, submitConditions as submitConditionChange } from './condition-service'
 import { ask as askDialogue, DialogueConflictError, DialogueRequestError, DialogueUnavailableError } from './dialogue-service'
 import { diffGraph } from './map/diff'
@@ -23,6 +24,7 @@ import {
   spreadFans,
 } from './map/layout'
 import { buildFixtureNextStepCards, type CardAction, type NextStepCard as NextStepCardData } from './next-steps'
+import { createTourStore, resolveTourStorage, shouldOpenFromUrl, shouldResetFromUrl, TOUR_STEPS, type TourOutcome, type TourRect, type TourStep } from './onboarding'
 
 gsap.registerPlugin(Draggable, InertiaPlugin)
 
@@ -81,6 +83,18 @@ const questionDraft = ref('')
 const questionNotice = ref('')
 const regenOpen = ref(false)
 const questionStage = ref('')
+
+const starterQuestions = [
+  'AI 批改作业会让学生更依赖标准答案吗？',
+  '高中生如何用 AI 辅助学习而不失去独立思考？',
+  '把错题本交给 AI 整理，学生还会自己复盘吗？',
+]
+
+function startFromExample(question: string): void {
+  if (busy.value || submittingConditions.value) return
+  questionDraft.value = question
+  void openQuestion()
+}
 const questionElapsed = ref(0)
 let questionTicker: number | undefined
 let questionStageA: number | undefined
@@ -129,6 +143,166 @@ const stageEl = ref<HTMLElement>()
 const focusCardEl = ref<HTMLElement>()
 const viewportWidth = ref(window.innerWidth)
 
+const tourStore = createTourStore(resolveTourStorage())
+const tourOpen = ref(false)
+const tourIndex = ref(0)
+const tourRect = ref<TourRect | null>(null)
+const tourPlacement = ref<'right' | 'left' | 'bottom' | 'center'>('center')
+const bubbleOpen = ref(false)
+const questionHighlight = ref(false)
+const tourLayerEl = ref<HTMLElement>()
+const tourEntryEl = ref<HTMLElement>()
+let tourReturnFocus: HTMLElement | null = null
+let bubbleTimer: number | undefined
+let questionHighlightTimer: number | undefined
+let tourBootHandled = false
+
+const tourStep = computed(() => TOUR_STEPS[tourIndex.value])
+const tourTotal = TOUR_STEPS.length
+
+function tourIsMobile(): boolean {
+  return window.matchMedia('(max-width: 700px)').matches
+}
+
+function measureTour(): void {
+  if (!tourOpen.value) return
+  const step = tourStep.value
+  if (!step.anchor) {
+    tourRect.value = null
+    tourPlacement.value = 'center'
+    return
+  }
+  const element = document.querySelector<HTMLElement>(step.anchor)
+  if (!element) {
+    tourRect.value = null
+    tourPlacement.value = 'center'
+    return
+  }
+  const before = element.getBoundingClientRect()
+  if (before.top < 48 || before.bottom > window.innerHeight - 16) {
+    element.scrollIntoView({ block: 'center', behavior: 'auto' })
+  }
+  const box = element.getBoundingClientRect()
+  const topbar = step.id === 'top' ? document.querySelector<HTMLElement>('.topbar') : null
+  const bar = topbar?.getBoundingClientRect()
+  const left = Math.max(0, Math.min(box.x, bar?.x ?? box.x))
+  const top = Math.max(0, Math.min(box.y, bar?.y ?? box.y))
+  const right = Math.min(window.innerWidth, Math.max(box.right, bar?.right ?? box.right))
+  const bottom = Math.min(window.innerHeight, Math.max(box.bottom, bar?.bottom ?? box.bottom))
+  const mobile = tourIsMobile()
+  const rect = {
+    x: left,
+    y: top,
+    w: Math.max(0, right - left),
+    h: Math.max(0, mobile ? Math.min(bottom, window.innerHeight - 286) - top : bottom - top),
+  }
+  tourRect.value = rect
+  if (mobile) {
+    tourPlacement.value = 'bottom'
+    return
+  }
+  const roomRight = window.innerWidth - (rect.x + rect.w)
+  const roomLeft = rect.x
+  tourPlacement.value = roomRight >= 372 ? 'right' : roomLeft >= 372 ? 'left' : 'bottom'
+}
+
+function openTour(): void {
+  if (tourOpen.value) return
+  closeConditions()
+  if (expandedId.value) void closeFocus()
+  tourReturnFocus = (document.activeElement as HTMLElement | null) ?? tourEntryEl.value ?? null
+  tourIndex.value = 0
+  tourStore.writeStep(0)
+  tourStore.writeStep(tourIndex.value)
+  bubbleOpen.value = false
+  tourOpen.value = true
+  document.body.style.overflow = 'hidden'
+  void nextTick(() => {
+    measureTour()
+    tourLayerEl.value?.querySelector<HTMLElement>('.tour-next')?.focus()
+  })
+}
+
+function finishTour(): void {
+  tourStore.markDone('done')
+  tourStore.writeStep(0)
+  tourOpen.value = false
+  document.body.style.overflow = ''
+  const reduced = prefersReducedMotion()
+  void nextTick(() => {
+    window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' })
+    const input = document.querySelector<HTMLInputElement>('#question')
+    input?.focus({ preventScroll: true })
+    questionHighlight.value = true
+    window.clearTimeout(questionHighlightTimer)
+    questionHighlightTimer = window.setTimeout(() => { questionHighlight.value = false }, 2600)
+  })
+}
+
+function closeTour(outcome: TourOutcome = 'skipped'): void {
+  if (!tourOpen.value) return
+  tourStore.markDone(outcome)
+  tourOpen.value = false
+  document.body.style.overflow = ''
+  const back = tourReturnFocus ?? tourEntryEl.value
+  back?.focus({ preventScroll: true })
+}
+
+function nextTour(): void {
+  if (tourIndex.value >= tourTotal - 1) {
+    if (tourStep.value.primary) finishTour()
+    else closeTour('done')
+    return
+  }
+  tourIndex.value += 1
+  tourStore.writeStep(tourIndex.value)
+  void nextTick(measureTour)
+}
+
+function prevTour(): void {
+  if (tourIndex.value === 0) return
+  tourIndex.value -= 1
+  tourStore.writeStep(tourIndex.value)
+  void nextTick(measureTour)
+}
+
+function jumpTour(index: number): void {
+  if (!tourOpen.value) return
+  tourIndex.value = Math.max(0, Math.min(tourTotal - 1, index))
+  tourStore.writeStep(tourIndex.value)
+  void nextTick(measureTour)
+}
+
+function dismissBubble(): void {
+  bubbleOpen.value = false
+  tourStore.markBubbleSeen()
+  window.clearTimeout(bubbleTimer)
+}
+
+function maybeStartTour(): void {
+  if (tourBootHandled) return
+  tourBootHandled = true
+  if (shouldResetFromUrl(window.location.search)) {
+    tourStore.reset()
+    bubbleOpen.value = true
+    tourStore.markBubbleSeen()
+    window.clearTimeout(bubbleTimer)
+    bubbleTimer = window.setTimeout(() => { bubbleOpen.value = false }, 3000)
+    return
+  }
+  if (shouldOpenFromUrl(window.location.search)) {
+    openTour()
+    return
+  }
+  if (tourStore.shouldShowBubble()) {
+    bubbleOpen.value = true
+    tourStore.markBubbleSeen()
+    window.clearTimeout(bubbleTimer)
+    bubbleTimer = window.setTimeout(() => { bubbleOpen.value = false }, 3000)
+  }
+}
+
+
 const shellEls = new Map<string, HTMLElement>()
 let draggables: Draggable[] = []
 let stageObserver: ResizeObserver | undefined
@@ -159,6 +333,7 @@ const hasSavedConditions = computed(() => Object.keys(conditionBase.value?.condi
 const conditionDirty = computed(() =>
   conditionKeys.value.some(key => conditionDraft.value[key].trim() !== (conditionBase.value?.conditions[key] ?? '')),
 )
+const conditionValuesText = computed(() => Object.values(snapshot.value?.conditions ?? {}).join(' / '))
 
 // Known teaching contexts. The contract keeps conditions as free key/value pairs,
 // so these are suggestions (datalist), never a closed set.
@@ -377,9 +552,7 @@ const questionList = computed<string[]>(() =>
 const visibleQuestions = computed(() =>
   showAllQuestions.value ? questionList.value : questionList.value.slice(-2),
 )
-const questionActionLabel = computed(() =>
-  fixture ? '打开样例' : busy.value ? '处理中…' : snapshot.value ? '新建探索' : '生成地图',
-)
+const questionActionLabel = computed(() => (busy.value ? '正在处理' : '开始探索'))
 const hasRounds = computed(() => roundOf.size > 0)
 
 const focusRelations = computed(() => {
@@ -1621,6 +1794,10 @@ function trapTabIn(event: KeyboardEvent, root: HTMLElement | undefined) {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Tab') {
+    if (tourOpen.value) {
+      trapTabIn(event, tourLayerEl.value)
+      return
+    }
     if (conditionSheetOpen.value) {
       trapTabIn(event, conditionSheetEl.value)
       return
@@ -1631,6 +1808,11 @@ function onKeydown(event: KeyboardEvent) {
     return
   }
   if (event.key !== 'Escape') return
+  if (tourOpen.value) {
+    event.preventDefault()
+    closeTour('skipped')
+    return
+  }
   if (conditionSheetOpen.value) {
     event.preventDefault()
     if (!submittingConditions.value) closeConditions()
@@ -1656,9 +1838,17 @@ watch(canvasHeight, () => {
   void nextTick(updateStageSize)
 })
 
+watch(snapshot, value => {
+  if (value) void nextTick(maybeStartTour)
+})
+
 onMounted(() => {
-  void load()
+  void load().finally(() => {
+    // 首次进入可能还没有地图；导览也必须能在空首页和错误页打开。
+    void nextTick(maybeStartTour)
+  })
   window.addEventListener('resize', updateViewportWidth)
+  window.addEventListener('resize', measureTour)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('online', handleOnline)
   window.addEventListener('offline', handleOffline)
@@ -1674,6 +1864,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateViewportWidth)
+  window.removeEventListener('resize', measureTour)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('online', handleOnline)
   window.removeEventListener('offline', handleOffline)
@@ -1689,6 +1880,8 @@ onBeforeUnmount(() => {
   window.clearTimeout(highlightTimer)
   window.clearInterval(taskTicker)
   taskTicker = undefined
+  window.clearTimeout(bubbleTimer)
+  window.clearTimeout(questionHighlightTimer)
 })
 </script>
 
@@ -1704,14 +1897,40 @@ onBeforeUnmount(() => {
         </span>
         <span>Prism <small>认知棱镜</small></span>
       </a>
-      <div class="workspace-context">
-        <span class="context-dot"></span>
-        <span>探索工作区</span>
-        <span class="context-separator">/</span>
-        <span>{{ fixture ? '离线样例' : '知乎研究' }}</span>
+      <div class="topbar-actions">
+        <div class="workspace-context">
+          <span class="context-dot"></span>
+          <span>探索工作区</span>
+          <span class="context-separator">/</span>
+          <span>{{ fixture ? '离线样例' : '知乎研究' }}</span>
+        </div>
+        <div v-if="snapshot" class="conditions-block">
+          <button
+            type="button"
+            class="condition-summary"
+            aria-haspopup="dialog"
+            :aria-label="`修改目标与适用条件（当前条件 v${snapshot.condition_version}）`"
+            :title="conditionValuesText"
+            :disabled="busy"
+            @click="openConditions(undefined, $event)"
+          >
+            <span class="condition-version">条件 v{{ snapshot.condition_version }}</span>
+            <span class="condition-values">{{ conditionValuesText }}</span>
+            <span class="condition-caret" aria-hidden="true">▾</span>
+          </button>
+        </div>
+        <button ref="tourEntryEl" class="quiet-button tour-entry" type="button" @click="openTour()">怎么用</button>
+        <button class="quiet-button" type="button" v-if="snapshot" :disabled="loading || busy || submittingConditions" @click="load()">重新载入</button>
       </div>
-      <button class="quiet-button" type="button" v-if="snapshot" :disabled="loading || busy || submittingConditions" @click="load()">重新载入</button>
     </header>
+
+    <div v-if="bubbleOpen" class="tour-bubble" role="status">
+      <p>第一次来？点这里看 30 秒说明。</p>
+      <div class="tour-bubble-actions">
+        <button type="button" class="primary-button" @click="openTour()">看导览</button>
+        <button type="button" class="quiet-button" @click="dismissBubble">知道了</button>
+      </div>
+    </div>
 
     <div v-if="!loading && (syncNotice || offline)" class="connection-banner" role="status" aria-live="polite">
       <span class="connection-dot" :class="{ 'is-offline': offline }" aria-hidden="true"></span>
@@ -1758,13 +1977,21 @@ onBeforeUnmount(() => {
     </section>
 
     <template v-else>
-      <section class="question-bar" aria-label="当前探索问题">
-        <div class="question-editor">
+      <section class="question-bar" data-tour="top" aria-label="当前探索问题">
+        <div class="question-editor" :class="{ 'is-tour-target': questionHighlight }">
           <label for="question">探索问题</label>
-          <form class="question-form" @submit.prevent="openQuestion()">
-            <input id="question" v-model="questionDraft" autocomplete="off" placeholder="输入想研究的问题" maxlength="2000" :disabled="busy || submittingConditions">
-            <button class="primary-button" type="submit" :disabled="busy || submittingConditions || !questionDraft.trim()">{{ questionActionLabel }}</button>
+          <form class="question-form" role="search" @submit.prevent="openQuestion()">
+            <span class="question-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" focusable="false"><circle cx="9" cy="9" r="5.2" /><path d="m12.9 12.9 3.6 3.6" /></svg>
+            </span>
+            <input id="question" v-model="questionDraft" autocomplete="off" placeholder="输入一个你想弄清的问题" maxlength="2000" :disabled="busy || submittingConditions">
+            <button class="question-go" type="submit" :aria-label="questionActionLabel" :title="`${questionActionLabel}（回车）`" :disabled="busy || submittingConditions || !questionDraft.trim()">
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M4 10h11M10.6 5.4 15.2 10l-4.6 4.6" /></svg>
+            </button>
           </form>
+          <p v-if="!busy" class="question-entry-hint">
+            输入问题后按 <kbd>回车</kbd> 开始<span v-if="fixture">；离线样例不会真的检索</span>
+          </p>
           <p v-if="busy && questionStage" class="question-progress" role="status">
             {{ questionStage }} <span>已用 {{ questionElapsed }}s · 阶段为估算</span>
           </p>
@@ -1777,36 +2004,22 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="questionNotice" class="question-notice" role="status">{{ questionNotice }}</p>
         </div>
-        <div v-if="snapshot" class="conditions" aria-label="当前采用的探索条件">
-          <button
-            v-for="([label, value]) in Object.entries(snapshot.conditions)"
-            :key="label"
-            type="button"
-            class="condition condition-trigger"
-            aria-haspopup="dialog"
-            :title="`修改${label}`"
-            :disabled="busy" @click="openConditions(label, $event)"
-          >
-            <span>{{ label }}</span>
-            <strong>{{ value }}</strong>
-          </button>
-          <button
-            type="button"
-            class="condition-version"
-            aria-haspopup="dialog"
-            :aria-label="`修改目标与适用条件（当前条件 v${snapshot.condition_version}）`"
-            title="修改目标与适用条件"
-            :disabled="busy" @click="openConditions(undefined, $event)"
-          >
-            <span>条件 v{{ snapshot.condition_version }}</span>
-            <strong>调整</strong>
-          </button>
+      </section>
+
+      <section v-if="!snapshot" class="empty-start" aria-labelledby="empty-title">
+        <p class="empty-eyebrow">第一次探索</p>
+        <h1 id="empty-title">从一个真问题开始</h1>
+        <p class="empty-lead">输入后，Prism 会检索知乎材料、抽取观点、生成一张可追溯的认知地图。通常需要 15–40 秒。</p>
+        <div class="empty-examples" aria-label="可以试的问题">
+          <p>不知道问什么，可以先试这些：</p>
+          <button v-for="q in starterQuestions" :key="q" type="button" class="empty-example" :disabled="busy || submittingConditions" @click="startFromExample(q)">{{ q }}</button>
         </div>
+        <p class="empty-note">前提：服务端已配置知乎检索与模型密钥。失败时页面会显示具体原因。</p>
       </section>
 
       <template v-if="snapshot">
       <section id="workspace" class="workspace-grid" aria-label="观点探索工作区">
-        <section class="map-panel" aria-labelledby="map-title">
+        <section class="map-panel" data-tour="map" aria-labelledby="map-title">
           <header class="panel-heading map-heading">
             <div>
               <h1 id="map-title">认知地图</h1>
@@ -1996,7 +2209,7 @@ onBeforeUnmount(() => {
           </footer>
         </section>
 
-        <aside v-if="selected" class="detail-panel" aria-live="polite">
+        <aside v-if="selected" class="detail-panel" data-tour="detail" aria-live="polite">
           <div ref="detailScrollEl" class="detail-scroll">
           <header class="panel-heading detail-heading">
             <div>
@@ -2140,7 +2353,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <aside class="task-panel" aria-label="研究任务">
+        <aside class="task-panel" data-tour="research" aria-label="研究任务">
           <div class="bottom-title">
             <strong>发起补查</strong>
             <span class="task-query">{{ snapshot.task?.query ?? '暂无进行中的研究' }}</span>
@@ -2283,6 +2496,8 @@ onBeforeUnmount(() => {
             <button type="button" class="condition-close" aria-label="关闭条件面板" :disabled="submittingConditions" @click="closeConditions()">×</button>
           </header>
 
+          <p class="condition-hint">条件决定材料范围与复查标准；改完提交后，结论会按新条件重新审视。</p>
+
           <p class="condition-goal">
             <span>当前目标</span>
             <strong>{{ snapshot.question }}</strong>
@@ -2351,6 +2566,19 @@ onBeforeUnmount(() => {
         </section>
       </div>
     </Teleport>
+    <div v-if="tourOpen" ref="tourLayerEl" class="tour-wrap">
+      <TourCard
+        :step="tourStep"
+        :index="tourIndex"
+        :total="tourTotal"
+        :rect="tourRect"
+        :placement="tourPlacement"
+        @prev="prevTour"
+        @next="nextTour"
+        @jump="jumpTour"
+        @close="closeTour()"
+      />
+    </div>
   </main>
 </template>
 
@@ -2422,6 +2650,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid 
 .prism-ray-inference { stroke: var(--inference); }
 .prism-ray-question { stroke: var(--question); }
 .workspace-context { display: flex; align-items: center; gap: 9px; color: #52675d; font-size: 13px; }
+.topbar-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .context-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--source); }
 .context-separator { color: #9aa79f; }
 .quiet-button { padding: 7px 10px; background: transparent; border: 1px solid transparent; border-radius: 4px; color: #53685e; cursor: pointer; }
@@ -2438,6 +2667,13 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid 
 .primary-button:hover { background: #153d34; }
 .question-notice { margin: 5px 0 0; color: #9d583d; font-size: 12px; }
 .conditions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.conditions-block { display: flex; flex-direction: column; align-items: flex-end; gap: 7px; }
+.conditions-intro { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 11px; line-height: 1.4; color: #7c877f; }
+.intro-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--source); }
+@media (max-width: 700px) {
+  .conditions-block { width: 100%; align-items: stretch; }
+  .conditions-intro { justify-content: flex-start; }
+}
 .condition { display: grid; gap: 1px; min-width: 124px; padding: 7px 11px 8px; border: 1px solid #c7d1c9; border-radius: 4px; background: #f5f8f2; }
 .condition span { color: #53665c; font-size: 12px; }
 .condition strong { color: #354a40; font-size: 13px; font-weight: 600; }
@@ -3777,4 +4013,122 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .node-round { display: inline-block; margin-right: 6px; padding: 0 4px; border: 1px solid #3d4a45; background: #101313; color: #9fb4c7; font-size: 10px; letter-spacing: .04em; }
 .round-tool { width: auto !important; padding: 0 8px !important; font-size: 11.5px !important; color: #9fb4c7 !important; }
 .round-tool:hover:not(:disabled) { color: #d1ff45 !important; border-color: #d1ff45 !important; }
+/* A11: first-run tour, entry button and one-time bubble. */
+.tour-entry { white-space: nowrap; }
+.tour-bubble { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 55; width: 264px; padding: 12px 14px; border: 1px solid #d1ff45; background: #151a18; box-shadow: 4px 4px 0 rgba(209, 255, 69, .18); }
+.tour-bubble p { margin: 0 0 10px; font-size: 12.5px; line-height: 1.7; color: #c9d1c7; }
+.tour-bubble-actions { display: flex; gap: 8px; }
+.tour-bubble-actions .primary-button { padding: 5px 10px; font-size: 12px; }
+.tour-bubble-actions .quiet-button { padding: 5px 10px; font-size: 12px; }
+.tour-wrap { position: fixed; inset: 0; z-index: 90; }
+.tour-layer { position: fixed; inset: 0; }
+.tour-hole { position: fixed; border-radius: 12px; outline: 1px solid rgba(209, 255, 69, .8); box-shadow: 0 0 0 9999px rgba(4, 8, 7, .72); pointer-events: none; transition: left .18s ease, top .18s ease, width .18s ease, height .18s ease; }
+.tour-card { position: fixed; width: 340px; max-height: calc(100vh - 32px); overflow-y: auto; padding: 15px 17px 13px; border: 1px solid #d1ff45; background: #131917; box-shadow: 6px 6px 0 rgba(209, 255, 69, .16); scrollbar-width: thin; scrollbar-color: #3d4a45 transparent; }
+.tour-card:focus, .tour-card:focus-visible { outline: none; }
+.tour-card.is-center { left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.tour-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.tour-progress { font-family: 'DM Mono', monospace; font-size: 10.5px; letter-spacing: .08em; color: #929b94; text-transform: uppercase; }
+.tour-close { padding: 3px 8px; border: 1px solid #3d4a45; background: transparent; color: #9fb4c7; font: inherit; font-size: 11px; line-height: 1.2; cursor: pointer; }
+.tour-dots { display: flex; gap: 6px; margin: 0 0 12px; }
+.tour-dot { width: 22px; height: 4px; padding: 0; border: 0; background: #2f3a35; cursor: pointer; }
+.tour-dot:hover { background: #4d5f56; }
+.tour-dot.is-current { background: #d1ff45; }
+.tour-close:hover { border-color: #d1ff45; color: #d1ff45; }
+.tour-title { margin: 0 0 8px; font-size: 17px; line-height: 1.45; color: #e9e8de; }
+.tour-body { margin: 0 0 14px; font-size: 12.8px; line-height: 1.75; color: #c9d1c7; }
+.tour-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tour-actions .quiet-button { padding: 6px 11px; font-size: 12px; }
+.tour-next { margin-left: auto; padding: 6px 12px; font-size: 12px; }
+.tour-hint { margin: 10px 0 0; font-size: 11px; line-height: 1.6; color: #7c877f; }
+@media (max-width: 700px) {
+  .tour-card { left: 12px; right: 12px; top: auto; bottom: 12px; width: auto; transform: none; max-height: 52vh; }
+  .tour-card.is-center { left: 12px; top: auto; bottom: 12px; transform: none; }
+  .tour-bubble { left: 14px; right: 14px; width: auto; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-hole { transition: none; }
+}
+
+/* After the tour: send the eye back to the question box. */
+.question-editor.is-tour-target .question-form {
+  border-radius: 6px;
+  box-shadow: 0 0 0 2px #d1ff45, 0 0 26px rgba(209, 255, 69, .22);
+  animation: tour-target-pulse 1.3s ease-out 2;
+}
+.question-editor.is-tour-target > label { color: #d1ff45; }
+.question-editor.is-tour-target #question { background: #1a2218; }
+@keyframes tour-target-pulse {
+  0% { box-shadow: 0 0 0 2px rgba(209, 255, 69, .9), 0 0 0 0 rgba(209, 255, 69, .28); }
+  70% { box-shadow: 0 0 0 2px rgba(209, 255, 69, .55), 0 0 0 10px rgba(209, 255, 69, 0); }
+  100% { box-shadow: 0 0 0 2px #d1ff45, 0 0 26px rgba(209, 255, 69, .22); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .question-editor.is-tour-target .question-form { animation: none; }
+}
+
+/* Compact condition summary: one pill replaces the three cards, so the map stays the visual anchor. */
+.condition-summary { display: inline-flex; align-items: center; gap: 8px; max-width: min(420px, 58vw); padding: 6px 11px; border: 1px solid #303a36; border-radius: 999px; background: #151b18; color: #c9d3cb; font: inherit; font-size: 12px; line-height: 1.2; cursor: pointer; }
+.condition-summary:hover { border-color: #46564e; background: #1b2320; }
+.condition-summary:focus-visible { outline: 2px solid #d1ff45; outline-offset: 2px; }
+.condition-summary:disabled { opacity: .6; cursor: not-allowed; }
+.condition-summary .condition-version { display: inline; padding: 0; border: 0; background: none; box-shadow: none; color: #d1ff45; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.condition-summary .condition-values { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #929b94; }
+.condition-summary .condition-caret { color: #6f7a72; font-size: 10px; }
+.condition-hint { margin: 0 0 14px; font-size: 12px; line-height: 1.5; color: #7c877f; }
+@media (max-width: 700px) {
+  .condition-summary { width: 100%; max-width: none; justify-content: space-between; }
+  .condition-hint { font-size: 11px; }
+}
+
+/* Search-style question field: one rounded input, Enter submits. */
+.question-form { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 8px; padding: 4px 6px 4px 12px; border: 1px solid #303a36; border-radius: 8px; background: #151b18; transition: border-color .15s, box-shadow .15s; }
+.question-form:focus-within { border-color: #d1ff45; box-shadow: 0 0 0 3px rgba(209, 255, 69, .12); }
+@supports (corner-shape: squircle) {
+  .question-form { corner-shape: squircle; }
+  .question-go { corner-shape: squircle; }
+}
+.question-form input { flex: 1; min-width: 0; padding: 8px 0; border: 0 !important; background: transparent !important; color: var(--ink); font-size: 20px; font-weight: 500; }
+.question-form input:focus-visible { outline: none; border: 0 !important; }
+.question-search-icon { display: inline-flex; color: #6f7a72; }
+.question-search-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.question-go { display: inline-grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 6px; background: #d1ff45; color: #171b13; cursor: pointer; }
+.question-go svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.question-go:disabled { background: #2a3531; color: #6f7a72; cursor: not-allowed; }
+.question-go:focus-visible { outline: 2px solid #d1ff45; outline-offset: 2px; }
+.question-entry-hint { margin: 8px 0 0; font-size: 11px; line-height: 1.5; color: #6f7a72; }
+.question-notice { color: #a9b3ab; }
+.question-entry-hint kbd { padding: 1px 5px; border: 1px solid #394740; border-radius: 3px; font-family: 'DM Mono', monospace; font-size: 10px; color: #929b94; }
+.topbar-actions { gap: 10px; }
+.topbar .conditions-block { margin: 0; }
+.topbar .condition-summary { max-width: min(320px, 34vw); padding: 5px 10px; font-size: 11px; }
+@media (max-width: 700px) {
+  .brand small { display: none; }
+  .brand { gap: 6px; font-size: 16px; }
+  .brand-icon { width: 34px; height: 34px; }
+  .topbar-actions { gap: 6px; }
+  .topbar-actions .quiet-button { padding: 4px 5px; font-size: 11px; white-space: nowrap; }
+  .question-form { flex-direction: row; align-items: center; width: 100%; padding: 3px 4px 3px 10px; }
+  .question-form input { width: auto; flex: 1; padding: 7px 0; font-size: 15px; }
+  .question-search-icon svg { width: 14px; height: 14px; }
+  .question-go { width: 30px; height: 30px; }
+  .question-entry-hint { font-size: 10px; }
+  .topbar .condition-summary { padding: 3px 6px; font-size: 10px; gap: 4px; }
+  .topbar .condition-summary .condition-values,
+  .topbar .condition-summary .condition-caret { display: none; }
+}
+
+.empty-start { max-width: 760px; margin: 36px 0 0; padding: 28px 30px 30px; border: 1px solid #2a3531; border-radius: 12px; background: #121816; }
+.empty-eyebrow { margin: 0 0 8px; font-size: 11px; letter-spacing: .14em; color: #7c877f; text-transform: uppercase; }
+.empty-start h1 { margin: 0 0 10px; font-size: 26px; line-height: 1.3; color: #e9e8de; }
+.empty-lead { margin: 0 0 22px; max-width: 560px; font-size: 14px; line-height: 1.75; color: #a9b3ab; }
+.empty-examples p { margin: 0 0 10px; font-size: 12px; color: #7c877f; }
+.empty-example { display: block; margin: 0 0 8px; padding: 9px 12px; width: 100%; text-align: left; border: 1px solid #2f3a35; border-radius: 8px; background: #171e1b; color: #d8d7cd; font: inherit; font-size: 13px; cursor: pointer; }
+.empty-example:hover { border-color: #d1ff45; color: #e9e8de; }
+.empty-example:disabled { cursor: default; opacity: .5; }
+.empty-example:disabled:hover { border-color: #2f3a35; color: #d8d7cd; }
+.empty-note { margin: 18px 0 0; font-size: 11px; color: #6f7a72; }
+@media (max-width: 700px) {
+  .empty-start { margin-top: 20px; padding: 22px 18px 24px; }
+  .empty-start h1 { font-size: 22px; }
+}
 </style>
