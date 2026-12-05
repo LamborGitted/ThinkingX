@@ -1,4 +1,5 @@
 """SQLite snapshots. Read, check and replace under one write transaction."""
+from errno import EACCES, EAGAIN, EWOULDBLOCK
 import json
 import os
 import sqlite3
@@ -18,15 +19,47 @@ class StoredConditionAnalysis(WireModel):
     condition_review_ids: set[str]
 
 
+def database_path() -> Path:
+    return Path(os.getenv("PRISM_DB_PATH") or ".local/prism.sqlite3").resolve()
+
+
+@contextmanager
+def own_database() -> Iterator[None]:
+    path = database_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(path.name + ".prism.lock")
+    # Leave the lock file in place so every process opens the same lock.
+    with lock_path.open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in {EACCES, EAGAIN, EWOULDBLOCK}:
+                raise
+            raise RuntimeError(f"数据库已有 Prism API 在使用：{path}") from exc
+        yield
+
+
 @contextmanager
 def connection() -> Iterator[sqlite3.Connection]:
-    path = Path(os.getenv("PRISM_DB_PATH") or ".local/prism.sqlite3")
+    path = database_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS explorations (id TEXT PRIMARY KEY, snapshot TEXT NOT NULL)")
         db.execute(
             "CREATE TABLE IF NOT EXISTS condition_impacts "
             "(exploration_id TEXT PRIMARY KEY, condition_version INTEGER NOT NULL, impact TEXT NOT NULL)"
+        )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS proactive_requests ("
+            "exploration_id TEXT NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY (exploration_id, request_id))"
         )
         yield db
 
@@ -80,7 +113,7 @@ def update(
         db.execute("BEGIN IMMEDIATE")
         snapshot = read(db, exploration_id)
         change(snapshot)
-        db.execute("UPDATE explorations SET snapshot=? WHERE id=?", (snapshot.model_dump_json(), exploration_id))
+        write_snapshot(db, snapshot)
         if analysis is not None:
             db.execute(
                 "INSERT INTO condition_impacts VALUES (?, ?, ?) ON CONFLICT(exploration_id) DO UPDATE SET "
@@ -88,6 +121,41 @@ def update(
                 (exploration_id, snapshot.condition_version, analysis.model_dump_json()),
             )
         return snapshot
+
+
+def write_snapshot(db: sqlite3.Connection, snapshot: Exploration) -> None:
+    db.execute("UPDATE explorations SET snapshot=? WHERE id=?", (snapshot.model_dump_json(), snapshot.id))
+
+
+def has_proactive_request(db: sqlite3.Connection, exploration_id: str, request_id: str) -> bool:
+    return db.execute(
+        "SELECT 1 FROM proactive_requests WHERE exploration_id=? AND request_id=?",
+        (exploration_id, request_id),
+    ).fetchone() is not None
+
+
+def load_proactive_status(exploration_id: str, request_id: str) -> tuple[Exploration, bool]:
+    with connection() as db:
+        db.execute("BEGIN")
+        return read(db, exploration_id), has_proactive_request(db, exploration_id, request_id)
+
+
+def start_proactive(
+    exploration_id: str,
+    request_id: str,
+    start: Callable[[Exploration, ConditionImpact | None], bool],
+) -> tuple[Exploration, bool]:
+    with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        snapshot = read(db, exploration_id)
+        if has_proactive_request(db, exploration_id, request_id):
+            return snapshot, False
+        analysis = read_condition_analysis(db, exploration_id, snapshot.condition_version)
+        started = start(snapshot, analysis.impact if analysis else None)
+        db.execute("INSERT INTO proactive_requests VALUES (?, ?)", (exploration_id, request_id))
+        if started:
+            write_snapshot(db, snapshot)
+        return snapshot, started
 
 
 def recover_interrupted_tasks() -> None:
@@ -102,4 +170,4 @@ def recover_interrupted_tasks() -> None:
             if snapshot.task:
                 snapshot.task.status = "failed"
                 snapshot.task.detail = "服务重启中断了补查，可以重新开始。"
-                db.execute("UPDATE explorations SET snapshot=? WHERE id=?", (snapshot.model_dump_json(), snapshot.id))
+                write_snapshot(db, snapshot)

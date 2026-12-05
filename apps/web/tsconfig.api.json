@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "lib": ["ES2024", "DOM"],
+    "allowJs": true,
+    "noEmit": true
+  },
+  "include": ["tests/acceptance-api/**/*.ts", "scripts/*.mjs", "playwright.api.config.ts"]
+}

@@ -1,0 +1,19 @@
+{
+  "kind": "live diagnostic capture, excerpt reduced for regression handoff",
+  "source_id": "zhihu:article:3532717376026587307",
+  "text_scope": "excerpt",
+  "source_excerpt": "请用苏格라底式对话",
+  "model_quote": "请用苏格拉底式对话",
+  "expected": "reject quote because it is not an exact substring; retain original characters when retrying",
+  "diagnostic_attempts": [
+    {
+      "attempt": 1,
+      "invalid_citations": 1
+    },
+    {
+      "attempt": 2,
+      "invalid_citations": 0
+    }
+  ],
+  "limitation": "Captured in a separate extraction diagnostic for the same target, not the raw output of the two failed background tasks."
+}

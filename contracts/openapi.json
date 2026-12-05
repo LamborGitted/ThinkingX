@@ -122,6 +122,7 @@
             "description": "条件或地图版本已更新，请读取最新快照后重试。",
             "headers": {
               "X-Prism-Conflict": {
+                "description": "仅在条件或地图版本冲突时返回。",
                 "schema": {
                   "type": "string",
                   "enum": [
@@ -233,6 +234,126 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Exploration"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/explorations/{exploration_id}/tasks/proactive": {
+      "post": {
+        "summary": "Start Proactive",
+        "operationId": "start_proactive_api_v1_explorations__exploration_id__tasks_proactive_post",
+        "parameters": [
+          {
+            "name": "exploration_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Exploration Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartProactiveResearch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Exploration"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "条件或地图版本冲突，或已有手动补查任务。",
+            "headers": {
+              "X-Prism-Conflict": {
+                "description": "仅在条件或地图版本冲突时返回。",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "condition_version",
+                    "graph_version"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/explorations/{exploration_id}/tasks/proactive/{request_id}": {
+      "get": {
+        "summary": "Proactive Status",
+        "operationId": "proactive_status_api_v1_explorations__exploration_id__tasks_proactive__request_id__get",
+        "parameters": [
+          {
+            "name": "exploration_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Exploration Id"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProactiveResearchStatus"
                 }
               }
             }
@@ -1093,6 +1214,24 @@
         ],
         "title": "Node"
       },
+      "ProactiveResearchStatus": {
+        "properties": {
+          "accepted": {
+            "type": "boolean",
+            "title": "Accepted"
+          },
+          "exploration": {
+            "$ref": "#/components/schemas/Exploration"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "accepted",
+          "exploration"
+        ],
+        "title": "ProactiveResearchStatus"
+      },
       "Source": {
         "properties": {
           "id": {
@@ -1162,6 +1301,33 @@
           "text_scope"
         ],
         "title": "Source"
+      },
+      "StartProactiveResearch": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Request Id"
+          },
+          "base_condition_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Base Condition Version"
+          },
+          "base_graph_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Base Graph Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "base_condition_version",
+          "base_graph_version"
+        ],
+        "title": "StartProactiveResearch"
       },
       "StartResearch": {
         "properties": {
@@ -1287,6 +1453,18 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Condition Version"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "proactive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
           }
         },
         "additionalProperties": false,

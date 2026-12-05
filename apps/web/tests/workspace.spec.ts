@@ -110,7 +110,7 @@ test('same question asks before starting a new exploration, and keeps conditions
   })
   await page.goto('/?exploration=' + initial.id)
   await page.locator('#question').fill(initial.question)
-  await page.getByRole('button', { name: '新建探索' }).click()
+  await page.getByRole('button', { name: '开始探索' }).click()
   await expect(page.locator('.regen-notice')).toBeVisible()
   expect(posts).toHaveLength(0)
   await page.getByRole('button', { name: '按当前条件重新生成' }).click()

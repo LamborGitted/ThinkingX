@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from apps.api import dialogues, explorations, store
 from apps.api.main import app
@@ -22,20 +21,20 @@ PATH = f"/api/v1/explorations/{SNAPSHOT.id}"
 
 
 @pytest.fixture
-def api(tmp_path, monkeypatch):
+def api(tmp_path, monkeypatch, restart_api):
     monkeypatch.setenv("PRISM_DB_PATH", str(tmp_path / "prism.db"))
     engine = SimpleNamespace(respond=AsyncMock(return_value=DialogueReply.model_validate(EXAMPLE["response"])))
     app.dependency_overrides[dialogues.get_dialogue_engine] = lambda: engine
     try:
-        with TestClient(app) as client:
-            store.save_new(SNAPSHOT.model_copy(update={"task": None}))
-            yield client, engine
+        client = restart_api()
+        store.save_new(SNAPSHOT.model_copy(update={"task": None}))
+        yield client, engine
     finally:
         app.dependency_overrides.pop(dialogues.get_dialogue_engine, None)
 
 
 @pytest.mark.parametrize("node_id", ["p1", None])
-def test_dialogue_round_trip_context_and_persistent_history(api, node_id):
+def test_dialogue_round_trip_context_and_persistent_history(api, node_id, restart_api):
     client, engine = api
     assert client.post(PATH + "/messages", json={"text": "先记一个问题"}).status_code == 200
     before = client.get(PATH).json()
@@ -62,8 +61,7 @@ def test_dialogue_round_trip_context_and_persistent_history(api, node_id):
     assert second_context.dialogues[0].model_dump(mode="json") == turn
     after = client.get(PATH).json()
     assert len({item["id"] for item in after["dialogues"]}) == 2
-    with TestClient(app) as restarted:
-        assert restarted.get(PATH).json() == after
+    assert restart_api().get(PATH).json() == after
 
 
 @pytest.mark.parametrize("version", ["condition_version", "graph_version"])
@@ -294,7 +292,7 @@ def model_api(api, monkeypatch):
 SUPPORTED = {"unsupported_claims": []}
 
 
-def test_default_b04_answers_with_context_and_saves_all_three_intents(model_api):
+def test_default_b04_answers_with_context_and_saves_all_three_intents(model_api, restart_api):
     client, script_model = model_api
     explain = EXAMPLE["response"]
     compare = {
@@ -337,8 +335,7 @@ def test_default_b04_answers_with_context_and_saves_all_three_intents(model_api)
         {"request": requests[1], "response": compare},
     ]
 
-    with TestClient(app) as restarted:
-        saved = restarted.get(PATH).json()
+    saved = restart_api().get(PATH).json()
     assert [turn["response"] for turn in saved["dialogues"]] == [explain, compare, research]
     assert saved["task"] is None
 

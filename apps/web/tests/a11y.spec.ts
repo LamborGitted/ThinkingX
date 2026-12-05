@@ -39,7 +39,7 @@ async function openSnapshot(page: import('@playwright/test').Page) {
 
 test('condition dialog keeps Tab inside and returns focus to its trigger', async ({ page }) => {
   await openSnapshot(page)
-  const trigger = page.locator('.condition-version')
+  const trigger = page.locator('.condition-summary')
   await trigger.click()
   const sheet = page.locator('.condition-sheet')
   await expect(sheet).toBeVisible()
@@ -104,7 +104,7 @@ test('condition dialog retains focus while submission disables all controls', as
     await route.fulfill({ status: 503, json: { detail: '暂时不可用，请重试。' } })
   })
   await openSnapshot(page)
-  const trigger = page.locator('.condition-version')
+  const trigger = page.locator('.condition-summary')
   await trigger.click()
   const sheet = page.locator('.condition-sheet')
   await sheet.locator('input').first().fill('考前复习')

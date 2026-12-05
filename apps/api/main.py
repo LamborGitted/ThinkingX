@@ -11,14 +11,15 @@ from contracts.ports import SearchError
 from research.example import ExampleEngine
 from .dialogues import router as dialogues_router
 from .explorations import router
-from .store import recover_interrupted_tasks
+from .store import own_database, recover_interrupted_tasks
 from .sources.fixture import EXAMPLES, FixtureSearch
 from .sources.zhihu import ZhihuSearch
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    recover_interrupted_tasks()
-    yield
+    with own_database():
+        recover_interrupted_tasks()
+        yield
 
 
 app = FastAPI(lifespan=lifespan, title="Prism · 认知棱镜", version="0.1.0")
