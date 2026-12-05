@@ -151,6 +151,59 @@ test('服务端已启动而响应丢失时，页面只读恢复目标和停止�
   expect(stopped.task).toMatchObject({ id: acceptedStarts[0].task!.id, status: 'cancelled' })
 })
 
+test('编号确认接口不可用时，刷新仍恢复地图和停止入口并保留编号', async ({ page, request, backend }) => {
+  const exploration = await createExploration(request, backend, '等待停止')
+  const { starts, reads, acceptedStarts } = await connectBrowser(page, backend, exploration.id, 'after', () => true)
+  await page.getByRole('button', { name: '主动补查一次' }).click()
+  await expect(page.locator('.condition-toast')).toContainText('网络连接中断')
+  const requestId = starts[0].request_id
+
+  await page.reload()
+  await expect(page.locator('.map-node').first()).toBeVisible()
+  await expect(page.locator('.task-state')).toContainText('研究进行中')
+  expect(reads).toEqual([requestId, requestId])
+  expect(await page.evaluate(id => sessionStorage.getItem('prism.proactive:' + id), exploration.id)).toBe(requestId)
+  expect(starts).toHaveLength(1)
+
+  await page.getByRole('button', { name: '停止补查' }).click()
+  await page.getByRole('button', { name: '停止', exact: true }).click()
+  await expect(page.locator('.task-state')).toContainText('已停止')
+  expect((await lookup(request, backend, exploration.id)).task)
+    .toMatchObject({ id: acceptedStarts[0].task!.id, status: 'cancelled' })
+})
+
+test('另一标签页修改条件后，主动补查刷新版本并等待用户重新发起', async ({ page, request, backend }) => {
+  const exploration = await createExploration(request, backend, '核对来源')
+  const path = '/api/v1/explorations/' + exploration.id
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+  const attempts: StartRequest[] = []
+  await page.route(new RegExp(path + '(?:/.*)?$'), async route => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/tasks/proactive')) attempts.push(route.request().postDataJSON())
+    await route.fulfill({ response: await route.fetch({ url: backend + url.pathname }) })
+  })
+  await page.goto('/?exploration=' + exploration.id)
+  const start = page.getByRole('button', { name: '主动补查一次' })
+  await expect(start).toBeEnabled()
+
+  const changed = await request.post(backend + path + '/conditions', {
+    data: { base_condition_version: exploration.condition_version, conditions: { 目标: '理解概念' } },
+  })
+  expect(changed.status()).toBe(200)
+  const current = await changed.json() as Exploration
+  expect(current.condition_version).toBe(exploration.condition_version + 1)
+  await start.click()
+  await expect(page.locator('.condition-toast')).toContainText('已同步最新条件和地图')
+  await expect(page.getByRole('button', { name: `修改目标与适用条件（当前条件 v${current.condition_version}）` })).toBeVisible()
+  expect(attempts).toHaveLength(1)
+  expect(attempts[0]).toMatchObject(versions(exploration))
+
+  const accepted = page.waitForResponse(response => response.url().endsWith('/tasks/proactive'))
+  await start.click()
+  expect((await accepted).status()).toBe(202)
+  expect(attempts[1]).toMatchObject(versions(current))
+})
+
 test('丢失响应的上一轮无增量时，刷新后第一次点击启动新的任务', async ({ page, request, backend }) => {
   const exploration = await createExploration(request, backend, '核对来源')
   let confirmationUnavailable = true

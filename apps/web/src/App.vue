@@ -958,12 +958,12 @@ async function load(options: { background?: boolean } = {}) {
   rebuildDraggables()
 }
 
-async function requestJson<T>(path: string, payload?: object): Promise<T> {
+async function requestJson<T>(path: string, payload?: object, signal?: AbortSignal): Promise<T> {
   let response: Response
   try {
     response = await fetch(path, payload ? {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-    } : {})
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal,
+    } : { signal })
   } catch {
     throw new LoadError('offline', '网络连接中断，请检查网络后重试。')
   }
@@ -1027,20 +1027,28 @@ function findProactive(id: string): string | undefined {
 async function checkProactive(id: string, requestId: string): Promise<ProactiveResearchStatus> {
   const result = await requestJson<ProactiveResearchStatus>(
     `/api/v1/explorations/${encodeURIComponent(id)}/tasks/proactive/${encodeURIComponent(requestId)}`,
+    undefined,
+    AbortSignal.timeout(5000),
   )
   if (result.accepted) clearProactive(id, requestId)
   return result
 }
 
 async function loadExploration(id: string): Promise<Exploration> {
+  const path = '/api/v1/explorations/' + encodeURIComponent(id)
   const pending = findProactive(id)
-  if (pending) return (await checkProactive(id, pending)).exploration
-  const data = await requestSnapshot('/api/v1/explorations/' + encodeURIComponent(id))
+  if (pending) {
+    // Keep the request ID for a later confirmation while restoring task controls.
+    const status = await checkProactive(id, pending).catch(() => undefined)
+    return status?.exploration ?? requestSnapshot(path)
+  }
+  const data = await requestSnapshot(path)
   const legacyKey = `${proactiveStorageKey(id)}:${data.condition_version}:${data.graph_version}`
   const legacy = readStoredProactive(legacyKey)
   if (!legacy) return data
   rememberProactive(id, legacy, legacyKey)
-  return (await checkProactive(id, legacy)).exploration
+  const status = await checkProactive(id, legacy).catch(() => undefined)
+  return status?.exploration ?? data
 }
 
 function adopt(data: Exploration) {
@@ -1207,7 +1215,14 @@ async function startProactiveResearch() {
     if (sameWorkspace()) applySnapshot(updated)
   } catch (cause) {
     if (!sameWorkspace()) return
-    if (cause instanceof LoadError && (cause.status === undefined || cause.status === 408 || cause.status >= 500)) {
+    if (cause instanceof LoadError && cause.status === 409) {
+      const refreshed = await refreshSnapshot().catch(() => undefined)
+      if (!sameWorkspace()) return
+      if (refreshed) {
+        showConditionNotice(taskActive.value ? '已有补查任务在运行。' : '已同步最新条件和地图，请确认后再发起主动补查。')
+        return
+      }
+    } else if (cause instanceof LoadError && (cause.status === undefined || cause.status === 408 || cause.status >= 500)) {
       try {
         const checked = await checkProactive(data.id, requestId)
         if (!sameWorkspace()) return
