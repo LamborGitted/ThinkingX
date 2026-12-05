@@ -89,3 +89,52 @@ test('完成但没有新增内容时如实说明，不虚构结果', async ({ pa
   await expect(page.locator('.task-hint')).toContainText('换个问法')
   await expect(page.locator('.task-progress')).toHaveCount(0)
 })
+
+test('阶段、百分比和结构化结果来自服务端，长说明收进待复查列表', async ({ page }) => {
+  const initial = structuredClone(example)
+  const longDetail = '这段服务端长说明不应再直接铺在结果面板里。'
+  let state = {
+    ...initial,
+    condition_version: 2,
+    task: {
+      ...demoTask,
+      status: 'running',
+      phase: 'searching',
+      progress: 40,
+      detail: '正在检索知乎材料…',
+    },
+  }
+  const base = '/api/v1/explorations/' + initial.id
+  await page.route('**' + base, route => route.fulfill({ json: state }))
+
+  await page.goto('/?exploration=' + initial.id)
+  await expect(page.locator('.task-progress-head')).toContainText('检索材料')
+  await expect(page.locator('.task-progress-head')).toContainText('40%')
+  await expect(page.locator('.task-bar')).not.toHaveClass(/is-indeterminate/)
+  await expect(page.locator('.task-bar i')).toHaveAttribute('style', /width:\s*40%/)
+
+  state = {
+    ...state,
+    task: {
+      ...state.task,
+      status: 'completed',
+      phase: 'completed',
+      progress: 100,
+      detail: longDetail,
+      result: {
+        summary: '本轮新增 1 条观点',
+        added_nodes: 1,
+        added_edges: 2,
+        added_sources: 1,
+        review_reasons: ['理由一：样本范围有限', '理由二：作者经验不可外推'],
+        finish_reason: longDetail,
+      },
+    },
+  }
+  await page.reload()
+  await expect(page.locator('.task-result-main')).toContainText('+1 观点')
+  await expect(page.locator('.task-result')).not.toContainText(longDetail)
+  await expect(page.locator('.task-review summary')).toContainText('查看 2 条待复查说明')
+  await page.locator('.task-review summary').click()
+  await expect(page.locator('.task-review')).toContainText('理由一：样本范围有限')
+})

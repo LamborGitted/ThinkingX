@@ -1,7 +1,10 @@
 from collections.abc import Callable
 from typing import Protocol
 
-from .models import DialogueReply, Exploration, GraphPatch, Source, SubmitDialogue, Task
+from .models import DialogueReply, Exploration, GraphPatch, Source, SubmitDialogue, Task, TaskPhase
+
+
+ResearchProgress = Callable[[TaskPhase, int, str], None]
 
 
 class SearchError(Exception):
@@ -19,7 +22,7 @@ class SourceSearch(Protocol):
 class ResearchEngine(Protocol):
     async def propose(
         self, snapshot: Exploration, task: Task, search: SourceSearch,
-        cancelled: Callable[[], bool],
+        cancelled: Callable[[], bool], progress: ResearchProgress | None = None,
     ) -> GraphPatch: ...
 
 

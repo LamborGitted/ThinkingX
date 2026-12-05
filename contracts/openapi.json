@@ -1018,6 +1018,24 @@
           "reason": {
             "type": "string",
             "title": "Reason"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "review_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Review Reasons"
           }
         },
         "additionalProperties": false,
@@ -1465,6 +1483,43 @@
               }
             ],
             "title": "Trigger"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "searching",
+                  "extracting",
+                  "linking",
+                  "reviewing",
+                  "saving",
+                  "completed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phase"
+          },
+          "progress": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "default": 0
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -1476,6 +1531,56 @@
           "condition_version"
         ],
         "title": "Task"
+      },
+      "TaskResult": {
+        "properties": {
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "added_nodes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Added Nodes"
+          },
+          "added_edges": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Added Edges"
+          },
+          "added_sources": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Added Sources"
+          },
+          "review_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Review Reasons"
+          },
+          "finish_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finish Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "summary",
+          "added_nodes",
+          "added_edges",
+          "added_sources"
+        ],
+        "title": "TaskResult"
       },
       "ValidationError": {
         "properties": {

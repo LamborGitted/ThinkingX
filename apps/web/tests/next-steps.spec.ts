@@ -112,6 +112,57 @@ for (const discovery of [
   })
 }
 
+test('a discovery ask unfolds and reveals its target before selecting it', async ({ page }) => {
+  const base = structuredClone(example) as Snapshot
+  const premise = base.nodes[2]
+  const extraPremises = [2, 3, 4].map(index => ({
+    ...premise,
+    id: `p${index}`,
+    text: `补充推断 ${index}：还需要核对适用条件。`,
+  }))
+  const target = {
+    ...premise,
+    id: 'p5',
+    text: '目标推断：追问后必须在地图上可见。',
+    needs_review: false,
+  }
+  const ask = '这个目标推断在什么条件下成立？'
+  const snapshot: Snapshot = {
+    ...base,
+    task: { id: 'task-hidden-target', query: '补查隐藏目标', status: 'completed', condition_version: 2 },
+    nodes: [...base.nodes, ...extraPremises, target],
+    edges: [
+      ...base.edges,
+      ...extraPremises.map((node, index) => ({
+        id: `e-extra-${index}`, origin: node.id, target: 'c1', kind: 'qualifies' as const,
+      })),
+      { id: 'e-target', origin: target.id, target: 'c1', kind: 'qualifies' as const },
+    ],
+    next_step_cards: [{
+      id: 'discovery-hidden-target', kind: 'discovery', eyebrow: '本轮新发现', title: '补查带回 1 个观点',
+      body: `新增观点「${target.text}」。`, node_id: target.id, ask, query: '隐藏目标补查',
+      actions: [
+        { id: 'research', label: '再补一轮', kind: 'research' },
+        { id: 'ask', label: '追问新观点', kind: 'ask' },
+      ],
+    }],
+  }
+  const path = '**/api/v1/explorations/' + snapshot.id
+  await page.route(path, route => route.fulfill({ json: snapshot }))
+  await page.goto('/?exploration=' + snapshot.id)
+
+  await page.getByRole('button', { name: `选择观点：${base.nodes[1].text}` }).click()
+  await page.getByRole('button', { name: '收起选中节点的分支' }).click()
+  await expect(page.locator('.map-node', { hasText: target.text })).toHaveCount(0)
+  await expect(page.locator('.layer-more')).toBeVisible()
+
+  await page.locator('.next-card-discovery').getByRole('button', { name: '追问新观点' }).click()
+
+  await expect(page.locator('.map-node.selected')).toContainText(target.text)
+  await expect(page.locator('.map-node.selected')).toBeVisible()
+  await expect(page.locator('.dialogue-form input')).toHaveValue(ask)
+})
+
 test('the condition card lets an empty exploration save its first adopted condition', async ({ page }) => {
   const snapshot: Snapshot = {
     ...structuredClone(example) as Snapshot,

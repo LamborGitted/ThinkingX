@@ -242,6 +242,11 @@ def test_proactive_uses_the_current_search_direction_and_replays_after_completio
     restarted = restart_api()
     completed = restarted.get(path).json()
     assert completed["task"]["status"] == "completed"
+    assert completed["task"]["phase"] == "completed" and completed["task"]["progress"] == 100
+    result = completed["task"]["result"]
+    assert result["added_nodes"] == 1 and result["added_sources"] == 1
+    assert result["summary"].startswith("本轮")
+    assert result["finish_reason"] == completed["task"]["detail"]
     assert completed["graph_version"] == current["graph_version"] + 1
     assert completed["nodes"][-1]["text"] == excerpt
     assert completed["sources"][-1]["id"] == material.id
@@ -294,6 +299,7 @@ def test_proactive_coalesces_concurrent_starts_and_can_be_stopped(api, monkeypat
             assert entered.wait(8)
             task = api.get(path).json()["task"]
             assert task["status"] == "running"
+            assert task["phase"] == "searching" and task["progress"] == 15
             assert point["text"] in task["query"] and "独立解题" in task["query"]
             for duplicate in (payload, second_click):
                 response = api.post(path + "/tasks/proactive", json=duplicate)
@@ -627,7 +633,7 @@ def test_research_finishing_during_condition_analysis_returns_graph_conflict(api
         assert await asyncio.to_thread(release.wait, 5)
         return json.dumps(model_reply(messages))
 
-    async def add_citation(self, snapshot, task, search, cancelled):
+    async def add_citation(self, snapshot, task, search, cancelled, progress=None):
         return GraphPatch(
             exploration_id=snapshot.id, task_id=task.id, condition_version=task.condition_version,
             base_graph_version=snapshot.graph_version, add_sources=[MATERIAL], add_nodes=[], add_edges=[],
@@ -664,7 +670,7 @@ def test_invalid_patch_leaves_graph_intact(api, monkeypatch, problem):
     path = f"{PATH}/{saved['id']}"
     point_id = next(node["id"] for node in saved["nodes"] if node["basis"] == "source")
 
-    async def invalid_patch(self, snapshot, task, search, cancelled):
+    async def invalid_patch(self, snapshot, task, search, cancelled, progress=None):
         return GraphPatch(
             exploration_id=snapshot.id, task_id=task.id, condition_version=task.condition_version,
             base_graph_version=snapshot.graph_version + (problem == "stale_graph"),

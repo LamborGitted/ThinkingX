@@ -41,6 +41,17 @@ qualifies（具体适用条件指向受限制的主张）、depends_on（结论�
 不要改写原有观点、虚构新主张或使用输入之外的编号。"""
 
 PointGroup = Annotated[list[str], Field(min_length=1)]
+GAP_SENTINELS = {"null", "none", "undefined", "n/a", "na"}
+
+
+def gap_text(value: str | None) -> str | None:
+    """Models sometimes emit the string "null" instead of JSON null."""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text or text.lower() in GAP_SENTINELS:
+        return None
+    return text
 
 
 class DiscussionDimension(WireModel):
@@ -110,9 +121,9 @@ def assemble_map(
                     id=f"initial:edge:{len(edges) + 1}", origin=representative.id,
                     target=dimension_id, kind="addresses",
                 ))
-        if dimension.gap:
+        if gap := gap_text(dimension.gap):
             gap_id = f"initial:gap:{index}"
-            nodes.append(review_question(gap_id, f"资料缺口：{dimension.gap}", needs_review=True))
+            nodes.append(review_question(gap_id, f"资料缺口：{gap}", needs_review=True))
             edges.append(Edge(
                 id=f"initial:edge:{len(edges) + 1}", origin=gap_id,
                 target=dimension_id, kind="qualifies",
