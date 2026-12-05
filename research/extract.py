@@ -118,15 +118,26 @@ class ChatCompletionsModel:
         return content
 
 
-def _quote_mismatch_feedback(source_id: str, quote: str, source_text: str) -> str:
+def quote_mismatch_feedback(source_id: str, quote: str, source_text: str) -> str:
     """Point at the first differing character so a retry can copy the exact text."""
+    # Quotes are often a substring deep in a long source. Anchor on the longest
+    # prefix that exists verbatim so the snippet shows the actual mismatch, not
+    # the start of the material.
+    anchor = 0
+    for size in (60, 40, 24, 16, 12, 8, 6, 4):
+        if len(quote) >= size:
+            position = source_text.find(quote[:size])
+            if position >= 0:
+                anchor = position
+                break
     prefix = 0
-    for expected, actual in zip(source_text, quote):
+    for expected, actual in zip(source_text[anchor:], quote):
         if expected != actual:
             break
         prefix += 1
-    start = max(0, prefix - 30)
-    end = min(len(source_text), prefix + 70)
+    position = anchor + prefix
+    start = max(0, position - 30)
+    end = min(len(source_text), position + 70)
     snippet = source_text[start:end]
     shown_quote = quote if len(quote) <= 120 else quote[:117] + "..."
     return (
@@ -157,7 +168,7 @@ def validated_nodes(extraction: Extraction, source_texts: dict[str, str]) -> lis
             if quote not in source_text:
                 raise InvalidModelOutput(
                     "引用编号或原句与材料不符",
-                    retry_feedback=_quote_mismatch_feedback(citation.source_id, quote, source_text),
+                    retry_feedback=quote_mismatch_feedback(citation.source_id, quote, source_text),
                 )
 
         source_ids = list(dict.fromkeys(citation.source_id for citation in point.citations))

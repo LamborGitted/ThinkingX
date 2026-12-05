@@ -13,11 +13,23 @@ from apps.api import dialogues, explorations, store
 from apps.api.main import app
 from apps.api.sources.fixture import EXAMPLES
 from contracts.models import DialogueCitation, DialogueReply, Exploration
+from research.dialogue import actionable_unsupported
 from research.dialogue_context import CONTEXT_CHAR_LIMIT
 
 EXAMPLE = json.loads((EXAMPLES / "dialogue.json").read_text(encoding="utf-8"))
 SNAPSHOT = Exploration.model_validate_json((EXAMPLES / "exploration.json").read_bytes())
 PATH = f"/api/v1/explorations/{SNAPSHOT.id}"
+
+
+def test_reviewer_explanations_are_not_treated_as_unsupported_claims():
+    claims = [
+        "回答把作者经验扩大成了普遍效果。",
+        "这一条不算 unsupported，因为回答明确标注了二手转述。",
+        "这不是 unsupported 的结论。",
+        "回答写出“只能说明个案”，不列为 unsupported。",
+    ]
+
+    assert actionable_unsupported(claims) == ["回答把作者经验扩大成了普遍效果。"]
 
 
 @pytest.fixture
@@ -359,6 +371,25 @@ def test_default_b04_retries_unverified_quotes_and_never_saves_failed_reply(mode
     assert "引用编号或原句" in calls[1][-1]["content"]
     saved = client.get(PATH).json()["dialogues"]
     assert [turn["response"] for turn in saved] == ([EXAMPLE["response"]] if recover else [])
+
+
+def test_dialogue_citation_retry_names_the_source_and_shows_the_bad_quote(model_api):
+    client, script_model = model_api
+    bad_quote = {
+        **EXAMPLE["response"],
+        "citations": [{"source_id": "fixture:notes-01", "quote": "材料没有这段话"}],
+    }
+    calls = script_model(bad_quote, bad_quote)
+
+    response = client.post(PATH + "/dialogues", json=EXAMPLE["request"])
+
+    assert response.status_code == 502
+    retry = calls[1][-1]["content"]
+    assert "fixture:notes-01" in retry
+    assert "材料没有这段话" in retry
+    assert "逐字" in retry
+    assert calls[1][-2]["role"] == "assistant"
+    assert "材料没有这段话" in calls[1][-2]["content"]
 
 
 @pytest.mark.parametrize(("intent", "goal"), [

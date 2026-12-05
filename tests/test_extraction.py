@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from contracts.models import Source
-from research.extract import ChatCompletionsModel, ExtractionError, extract_points
+from research.extract import ChatCompletionsModel, ExtractionError, extract_points, quote_mismatch_feedback
 
 
 MATERIAL = Source(
@@ -119,6 +119,13 @@ def test_exhausted_retries_return_clear_error():
     with pytest.raises(ExtractionError, match="连续两次校验失败"):
         asyncio.run(extract_points([MATERIAL], model))
     assert model.await_count == 2
+
+
+def test_quote_feedback_finds_the_mismatch_inside_a_long_source():
+    source_text = "前文与引文无关。" * 80 + "请用苏格라底式对话。"
+    feedback = quote_mismatch_feedback("fixture:typo", "请用苏格拉底式对话。", source_text)
+    assert "苏格라底" in feedback
+    assert "前文与引文无关。" * 5 not in feedback
 
 
 def test_no_materials_skips_model_call():
