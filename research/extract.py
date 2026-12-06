@@ -196,6 +196,7 @@ async def generate_validated[T](
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
+    error = ""
     for attempt in range(2):
         feedback = ""
         content = ""

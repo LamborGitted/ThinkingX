@@ -1,5 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
+test.beforeEach(async ({ page }) => {
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+})
+
 async function openFixture(page: Page): Promise<void> {
   await page.goto('/')
   await expect(page.locator('.map-node').first()).toBeVisible()

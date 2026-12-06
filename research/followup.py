@@ -28,10 +28,13 @@ addresses 为观点指向其直接回答的问题。没有明确关系时省略�
 只使用输入中的节点 ID。没有有效新增时返回两个空数组。"""
 
 
+LinkKind = Literal["addresses", "supports", "rebuts", "qualifies", "depends_on"]
+
+
 class CandidateLink(WireModel):
     origin: str
     target: str
-    kind: Literal["addresses", "supports", "rebuts", "qualifies", "depends_on"]
+    kind: LinkKind
 
 
 class PatchPlan(WireModel):
@@ -154,7 +157,7 @@ async def select_patch_nodes(
     nodes = [candidate_map[node_id] for node_id in plan.add_node_ids]
     selected = {node.id: node for node in nodes}
     available = existing | selected
-    links: dict[tuple[str, str, str], None] = {}
+    links: dict[tuple[str, str, LinkKind], None] = {}
     for link in plan.links:
         if (
             link.origin == link.target or link.origin not in available or link.target not in available

@@ -13,23 +13,11 @@ from apps.api import dialogues, explorations, store
 from apps.api.main import app
 from apps.api.sources.fixture import EXAMPLES
 from contracts.models import DialogueCitation, DialogueReply, Exploration
-from research.dialogue import actionable_unsupported
 from research.dialogue_context import CONTEXT_CHAR_LIMIT
 
 EXAMPLE = json.loads((EXAMPLES / "dialogue.json").read_text(encoding="utf-8"))
 SNAPSHOT = Exploration.model_validate_json((EXAMPLES / "exploration.json").read_bytes())
 PATH = f"/api/v1/explorations/{SNAPSHOT.id}"
-
-
-def test_reviewer_explanations_are_not_treated_as_unsupported_claims():
-    claims = [
-        "回答把作者经验扩大成了普遍效果。",
-        "这一条不算 unsupported，因为回答明确标注了二手转述。",
-        "这不是 unsupported 的结论。",
-        "回答写出“只能说明个案”，不列为 unsupported。",
-    ]
-
-    assert actionable_unsupported(claims) == ["回答把作者经验扩大成了普遍效果。"]
 
 
 @pytest.fixture
@@ -437,12 +425,16 @@ def test_default_b04_returns_trimmed_goal_that_the_tasks_endpoint_accepts(model_
 
 
 @pytest.mark.parametrize("recover", [True, False])
-def test_real_quote_cannot_support_an_invented_effect(model_api, recover):
+@pytest.mark.parametrize("review_claim", [
+    "引用只描述错题复盘，没有测量独立解题成绩。",
+    "忠实转述作者经验本身不算 unsupported，但独立解题成绩翻倍没有证据。",
+])
+def test_real_quote_cannot_support_an_invented_effect(model_api, recover, review_claim):
     client, script_model = model_api
     inflated = {
         **EXAMPLE["response"], "reply": "这段材料证明独立解题成绩翻倍。",
     }
-    rejected = {"unsupported_claims": ["引用只描述错题复盘，没有测量独立解题成绩。"]}
+    rejected = {"unsupported_claims": [review_claim]}
     corrected = EXAMPLE["response"] if recover else inflated
     calls = script_model(inflated, rejected, corrected, SUPPORTED if recover else rejected)
 

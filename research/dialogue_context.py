@@ -3,6 +3,7 @@
 import json
 from bisect import bisect_right
 from collections.abc import Iterable
+from typing import TypedDict
 
 from contracts.models import DialogueTurn, Exploration, Node, Source, SubmitDialogue
 from research.dialogue_evidence import relevance_terms, sentence_ends
@@ -12,6 +13,21 @@ from research.extract import ExtractionError
 CONTEXT_CHAR_LIMIT = 24_000
 HISTORY_LIMIT = 6
 TURN_CHAR_LIMIT = 3_600
+
+
+class DialogueContext(TypedDict):
+    node_id: str | None
+    message: str
+    condition_version: int
+    graph_version: int
+    question: str
+    conditions: dict[str, str]
+    condition_status: dict[str, object]
+    nodes: list[dict]
+    edges: list[dict]
+    sources: list[dict]
+    dialogues: list[dict]
+    messages: list[dict]
 
 
 def json_size(value: object) -> int:
@@ -127,7 +143,7 @@ def pack_source(
     }
 
 
-def build_context(snapshot: Exploration, request: SubmitDialogue) -> dict[str, object]:
+def build_context(snapshot: Exploration, request: SubmitDialogue) -> DialogueContext:
     selected = next((node for node in snapshot.nodes if node.id == request.node_id), None)
     nearby_ids = {
         edge.target if edge.origin == request.node_id else edge.origin
@@ -149,9 +165,11 @@ def build_context(snapshot: Exploration, request: SubmitDialogue) -> dict[str, o
     edges: list[dict] = []
     turns: list[dict] = []
     messages: list[dict] = []
-    context: dict[str, object] = {
-        **request.model_dump(),
+    context: DialogueContext = {
+        "node_id": request.node_id,
         "message": message,
+        "condition_version": request.condition_version,
+        "graph_version": request.graph_version,
         "question": question,
         "conditions": conditions,
         "condition_status": condition_status,
