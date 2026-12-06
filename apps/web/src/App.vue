@@ -7,6 +7,7 @@ import type { components } from './api.generated'
 import prismIcon from './assets/prism-icon.png'
 import SourceCard from './components/SourceCard.vue'
 import NextStepCard from './components/NextStepCard.vue'
+import PrismIntro from './components/PrismIntro.vue'
 import TourCard from './components/TourCard.vue'
 import { ConditionConflictError, submitConditions as submitConditionChange } from './condition-service'
 import { ask as askDialogue, DialogueConflictError, DialogueEvidenceError, DialogueUnavailableError } from './dialogue-service'
@@ -141,6 +142,7 @@ const stageSize = ref({ w: 800, h: 520 })
 const stageEl = ref<HTMLElement>()
 const focusCardEl = ref<HTMLElement>()
 const viewportWidth = ref(window.innerWidth)
+const brandIcon = ref<HTMLImageElement>()
 
 const tourStore = createTourStore(resolveTourStorage())
 const tourOpen = ref(false)
@@ -1959,7 +1961,7 @@ onBeforeUnmount(() => {
   <main class="app-shell">
     <header class="topbar">
       <a class="brand" href="#workspace" aria-label="Prism 认知棱镜工作区">
-        <img class="brand-icon" :src="prismIcon" alt="" width="48" height="48">
+        <img ref="brandIcon" class="brand-icon" :src="prismIcon" alt="" width="48" height="48">
         <span>Prism <small>认知棱镜</small></span>
       </a>
       <div class="topbar-actions">
@@ -2659,6 +2661,7 @@ onBeforeUnmount(() => {
       />
     </div>
   </main>
+  <PrismIntro v-if="brandIcon" :anchor="brandIcon" />
 </template>
 
 <style>

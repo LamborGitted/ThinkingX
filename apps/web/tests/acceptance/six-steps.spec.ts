@@ -38,6 +38,7 @@ test('六步验收：输入 → 地图 → 来源 → 条件 → 追问 → 补�
     note('1 输入问题', 'copy', `问题输入框预填「${await input.inputValue()}」`)
     await expect(page.getByRole('button', { name: '开始探索' })).toBeVisible()
     note('1 输入问题', 'button', '搜索框 + 回车/箭头「开始探索」')
+    await expect(page.locator('.prism-intro')).toHaveCount(0)
     await shot(page, 'step-1-question')
   })
 
