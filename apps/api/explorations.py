@@ -11,7 +11,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from contracts.models import (
     ChangeConditions, CreateExploration, ErrorResponse, Exploration, GraphPatch, Message,
     ProactiveRequestId, ProactiveResearchStatus, Source, StartProactiveResearch, StartResearch,
-    SubmitMessage, Task,
+    SubmitMessage, Task, TaskPhase, TaskResult,
 )
 from contracts.ports import SearchError
 from research.conditions import ConditionImpact, ReviewItem, analyze_condition_change
@@ -227,7 +227,21 @@ def merge_research_patch(
     if updated_review_ids or added_citations or patch.add_sources or patch.add_nodes or patch.add_edges:
         snapshot.graph_version += 1
     snapshot.task.status = "completed"
+    snapshot.task.phase = "completed"
+    snapshot.task.progress = 100
     snapshot.task.detail = patch.reason
+    review_reasons = patch.review_reasons
+    if not review_reasons and impact:
+        review_reasons = [review.reason for review in impact.review]
+    summary = patch.summary or (
+        f"本轮新增 {len(patch.add_nodes)} 条观点、{len(patch.add_edges)} 条关系"
+        if patch.add_nodes or patch.add_edges else "本轮没有有效新增"
+    )
+    snapshot.task.result = TaskResult(
+        summary=summary, added_nodes=len(patch.add_nodes), added_edges=len(patch.add_edges),
+        added_sources=len(patch.add_sources), review_reasons=review_reasons,
+        finish_reason=patch.reason,
+    )
     cards = build_next_step_cards(snapshot, impact)
     discovery = discovery_card(snapshot, patch, added_citations=added_citations, updated_review_ids=updated_review_ids)
     if discovery:
@@ -243,6 +257,20 @@ async def research(exploration_id: str, task_id: str) -> None:
     snapshot = store.load(exploration_id)
     if not snapshot.task or not current(snapshot):
         return
+
+    def report(phase: TaskPhase, percent: int, message: str) -> None:
+        def update(latest: Exploration) -> None:
+            if (
+                latest.task and latest.task.id == task_id
+                and latest.task.condition_version == snapshot.condition_version
+                and latest.task.status == "running"
+            ):
+                latest.task.phase = phase
+                latest.task.progress = max(0, min(100, percent))
+                latest.task.detail = message
+
+        store.update(exploration_id, update)
+
     try:
         async with httpx.AsyncClient() as http:
             model = None
@@ -258,6 +286,7 @@ async def research(exploration_id: str, task_id: str) -> None:
             engine = SupplementResearch(call_model, impact=impact)
             patch = await engine.propose(
                 snapshot, snapshot.task, source_search(http), lambda: not current(store.load(exploration_id)),
+                progress=report,
             )
 
         def finish(latest: Exploration) -> None:
@@ -265,6 +294,7 @@ async def research(exploration_id: str, task_id: str) -> None:
                 return
             if latest.graph_version != snapshot.graph_version:
                 latest.task.status = "failed"
+                latest.task.phase = None
                 latest.task.detail = "地图已更新，请重新补查。"
                 return
             merge_research_patch(latest, patch, impact)
@@ -284,6 +314,7 @@ async def research(exploration_id: str, task_id: str) -> None:
         def fail(latest: Exploration) -> None:
             if latest.task and current(latest):
                 latest.task.status = "failed"
+                latest.task.phase = None
                 latest.task.detail = detail
 
         store.update(exploration_id, fail)
@@ -305,7 +336,10 @@ def start(exploration_id: str, body: StartResearch, background: BackgroundTasks)
             if snapshot.task and snapshot.task.query == query:
                 return
             raise HTTPException(409, "请先停止当前任务")
-        adopt_task(snapshot, Task(id=task_id, query=query, condition_version=snapshot.condition_version, status="running"))
+        adopt_task(snapshot, Task(
+            id=task_id, query=query, condition_version=snapshot.condition_version,
+            status="running", phase="queued", progress=0,
+        ))
 
     snapshot = store.update(exploration_id, change)
     if snapshot.task and snapshot.task.id == task_id:
@@ -340,7 +374,7 @@ def start_proactive(
             raise HTTPException(409, "请先停止当前任务")
         adopt_task(snapshot, Task(
             id=task_id, query=plan_proactive_query(snapshot, impact), trigger="proactive",
-            condition_version=snapshot.condition_version, status="running",
+            condition_version=snapshot.condition_version, status="running", phase="queued", progress=0,
         ))
         return True
 
@@ -366,6 +400,7 @@ def stop(exploration_id: str, task_id: str) -> Exploration:
             raise HTTPException(404, "未找到当前研究任务")
         if active(snapshot.task):
             snapshot.task.status = "cancelled"
+            snapshot.task.phase = None
             snapshot.task.detail = "已停止补查"
 
     return store.update(exploration_id, change)

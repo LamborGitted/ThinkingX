@@ -7,7 +7,7 @@ from typing import Literal
 from uuid import NAMESPACE_URL, uuid5
 
 from contracts.models import Edge, Exploration, GraphPatch, Node, Source, Task, WireModel
-from contracts.ports import SearchError, SourceSearch
+from contracts.ports import ResearchProgress, SearchError, SourceSearch
 from research.conditions import ConditionImpact
 from research.extract import ExtractionError, InvalidModelOutput, ModelCall, extract_points, generate_validated
 
@@ -185,7 +185,9 @@ class SupplementResearch:
 
     async def propose(
         self, snapshot: Exploration, task: Task, search: SourceSearch, cancelled: Callable[[], bool],
+        progress: ResearchProgress | None = None,
     ) -> GraphPatch:
+        report = progress or (lambda phase, percent, message: None)
         check_cancelled(cancelled)
         if task.condition_version != snapshot.condition_version:
             raise ExtractionError("补查任务的条件版本已过期")
@@ -207,6 +209,7 @@ class SupplementResearch:
             check_cancelled(cancelled)
             return result
 
+        report("searching", 15, f"正在检索 {len(queries)} 个方向…")
         found, reason = await search_new_sources(
             search, queries, {source.id for source in snapshot.sources}, cancelled,
         )
@@ -215,28 +218,43 @@ class SupplementResearch:
         sources: list[Source] = []
         attachments: dict[str, list[str]] = {}
         if found:
+            report("extracting", 35, f"找到 {len(found)} 条新材料，正在提取观点…")
             context = json.dumps(
                 {"question": snapshot.question, "query": task.query, "conditions": snapshot.conditions},
                 ensure_ascii=False,
             )
             extracted = await extract_points(found, active_model, question=context)
+            report("linking", 60, "正在梳理观点、证据和关系…")
             nodes, edges, attachments = await select_patch_nodes(snapshot, task, extracted, active_model)
             referenced = {source_id for node in nodes for source_id in node.source_ids}
             referenced.update(source_id for source_ids in attachments.values() for source_id in source_ids)
             sources = [source for source in found if source.id in referenced]
-            if nodes:
-                reason += f"。候选地图新增 {len(nodes)} 条观点、{len(edges)} 条关系"
-            if attachments:
-                reason += f"。为 {len(attachments)} 条已有观点补充来源"
-            if not nodes and not attachments:
-                reason += "。材料中没有可用的新增观点"
+        else:
+            report("linking", 55, "本轮没有找到新材料，正在整理已有结果…")
+        if nodes:
+            reason += f"。候选地图新增 {len(nodes)} 条观点、{len(edges)} 条关系"
+        if attachments:
+            reason += f"。为 {len(attachments)} 条已有观点补充来源"
+        if found and not nodes and not attachments:
+            reason += "。材料中没有可用的新增观点"
         if not nodes and not attachments:
             reason += "。本次没有有效的地图新增"
-        if reviews:
-            reason += f"。{len(reviews)} 条已有观点待复查：" + "；".join(review.reason for review in reviews)
+        review_reasons = [review.reason for review in reviews]
+        if review_reasons:
+            reason += f"。{len(review_reasons)} 条已有观点待复查：" + "；".join(review_reasons)
         check_cancelled(cancelled)
+        parts: list[str] = []
+        if nodes:
+            parts.append(f"新增 {len(nodes)} 条观点")
+        if edges:
+            parts.append(f"{len(edges)} 条关系")
+        if attachments:
+            parts.append(f"为 {len(attachments)} 条观点补充来源")
+        summary = "本轮" + ("、".join(parts) if parts else "没有有效新增")
+        report("saving", 92, "正在写入地图…")
         return GraphPatch(
             exploration_id=snapshot.id, task_id=task.id, condition_version=task.condition_version,
             base_graph_version=snapshot.graph_version, add_sources=sources, add_nodes=nodes,
             add_edges=edges, attach_sources=attachments, review_node_ids=review_ids, reason=reason,
+            summary=summary, review_reasons=review_reasons,
         )

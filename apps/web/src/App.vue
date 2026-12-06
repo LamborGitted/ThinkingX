@@ -13,6 +13,7 @@ import { diffGraph } from './map/diff'
 import {
   canvasHeightFor,
   clampZoom,
+  descendantsOf,
   edgePath as buildEdgePath,
   fitZoom,
   hiddenCountFor,
@@ -705,6 +706,28 @@ function resetPositions() {
   gsap.delayedCall(0.62, () => rebuildDraggables())
 }
 
+function revealNode(nodeId: string): boolean {
+  const node = nodeById.value.get(nodeId)
+  if (!node) return false
+  let changed = false
+  if (hiddenNodeIds.value.has(nodeId)) {
+    const edges = snapshot.value?.edges ?? []
+    const next = new Set(collapsedIds.value)
+    for (const collapsedId of collapsedIds.value) {
+      if (descendantsOf(collapsedId, edges).includes(nodeId)) {
+        next.delete(collapsedId)
+        changed = true
+      }
+    }
+    if (changed) collapsedIds.value = next
+  }
+  if (overLimitNodeIds.value.has(nodeId)) {
+    expandedLayers.value = new Set([...expandedLayers.value, node.basis])
+    changed = true
+  }
+  return changed
+}
+
 function selectNode(nodeId: string) {
   selectedId.value = nodeId
 }
@@ -808,9 +831,8 @@ function resetViewState() {
   for (const shell of shellEls.values()) gsap.set(shell, { x: 0, y: 0 })
 }
 
-// A06: the task panel is honest about what the server tells us. There is no
-// stage/progress field yet (R3), so while a task runs the panel shows elapsed
-// time plus `task.detail` as the server's own progress line, never a fake step.
+// A06: the task panel prefers the server's structured phase/progress/result and
+// falls back to elapsed time plus `detail` for older snapshots.
 const stopConfirmOpen = ref(false)
 const taskStartedAt = ref<number | null>(null)
 const taskResult = ref<{ nodes: number; edges: number; sources: number } | null>(null)
@@ -862,7 +884,10 @@ function dismissNextStep(id: string) {
 async function useCardAction(card: NextStepCardData, action: CardAction) {
   if (action.kind === 'ask') {
     if (!card.ask || !card.node_id || !nodeById.value.has(card.node_id)) return
-    if (card.node_id !== selectedId.value) {
+    // The target can be behind a folded branch or beyond the per-layer preview.
+    // A card action must bring it on screen, not only change the hidden selection.
+    const revealed = revealNode(card.node_id)
+    if (revealed || card.node_id !== selectedId.value) {
       selectNode(card.node_id)
       await nextTick()
     }
@@ -901,10 +926,38 @@ const taskFailure = computed(() => {
   return { title: '补查中途失败', hint: detail || '服务端没有给出原因。可以重试，也可以先继续读现有的地图。' }
 })
 
+const taskCompletedResult = computed(() => {
+  const result = snapshot.value?.task?.result
+  if (!result) return taskResult.value
+  return { nodes: result.added_nodes, edges: result.added_edges, sources: result.added_sources }
+})
+
 const taskResultTotal = computed(() => {
-  const value = taskResult.value
+  const value = taskCompletedResult.value
   return value ? value.nodes + value.edges + value.sources : 0
 })
+
+const taskResultSummary = computed(() => snapshot.value?.task?.result?.summary ?? '')
+const taskReviewReasons = computed(() => snapshot.value?.task?.result?.review_reasons ?? [])
+
+const taskPhaseLabels: Record<string, string> = {
+  queued: '等待开始',
+  searching: '检索材料',
+  extracting: '提取观点',
+  linking: '梳理关系',
+  reviewing: '复查引用',
+  saving: '写入地图',
+  completed: '完成',
+}
+const taskPhaseLabel = computed(() => {
+  const phase = snapshot.value?.task?.phase
+  return phase ? taskPhaseLabels[phase] ?? phase : ''
+})
+const taskHasProgress = computed(() => {
+  const task = snapshot.value?.task
+  return Boolean(task && task.phase && (task.status === 'queued' || task.status === 'running'))
+})
+const taskProgressPercent = computed(() => Math.max(0, Math.min(100, snapshot.value?.task?.progress ?? 0)))
 
 function retryResearch() {
   const task = snapshot.value?.task
@@ -953,7 +1006,7 @@ function noteDelta(previous: Exploration | undefined, next: Exploration) {
     delta.addedSourceIds.length ? `+${delta.addedSourceIds.length} 材料` : '',
   ].filter(Boolean)
   deltaNote.value = `本轮补查：${parts.join(' · ')}`
-  deltaReason.value = next.task?.detail
+  deltaReason.value = next.task?.result?.summary
     ?? (delta.versionJump ? `地图 v${next.graph_version - delta.versionJump} → v${next.graph_version}` : '')
   window.clearTimeout(deltaTimer)
   deltaTimer = window.setTimeout(clearDelta, 20000)
@@ -977,11 +1030,11 @@ async function simulateResearch() {
   try {
     const round = current.graph_version
     if (task) {
-      applySnapshot({ ...current, task: { ...task, status: 'queued', detail: '已提交模拟补查，等待开始…' } })
+      applySnapshot({ ...current, task: { ...task, status: 'queued', phase: 'queued', progress: 0, detail: '已提交模拟补查，等待开始…' } })
       await wait(600)
-      applySnapshot({ ...current, task: { ...task, status: 'running', detail: '正在检索材料（离线模拟）…' } })
+      applySnapshot({ ...current, task: { ...task, status: 'running', phase: 'searching', progress: 25, detail: '正在检索材料（离线模拟）…' } })
       await wait(900)
-      applySnapshot({ ...current, task: { ...task, status: 'running', detail: '正在抽取观点并写入地图（离线模拟）…' } })
+      applySnapshot({ ...current, task: { ...task, status: 'running', phase: 'extracting', progress: 60, detail: '正在抽取观点并写入地图（离线模拟）…' } })
       await wait(900)
     }
     const sourceId = `fixture:notes-demo-${round}`
@@ -1015,7 +1068,21 @@ async function simulateResearch() {
         kind: 'addresses',
       }],
       task: current.task
-        ? { ...current.task, status: 'completed', detail: '新增 1 条材料、1 个观点' }
+        ? {
+            ...current.task,
+            status: 'completed',
+            phase: 'completed',
+            progress: 100,
+            detail: '新增 1 条材料、1 个观点',
+            result: {
+              summary: '本轮新增 1 条观点、1 条关系、1 条材料',
+              added_nodes: 1,
+              added_edges: 1,
+              added_sources: 1,
+              review_reasons: [],
+              finish_reason: '新增 1 条材料、1 个观点',
+            },
+          }
         : current.task,
     }
     applySnapshot(next)
@@ -2369,20 +2436,37 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-if="taskActive" class="task-progress">
-              <div class="task-bar" aria-hidden="true"><i></i></div>
+              <div class="task-progress-head">
+                <span>{{ taskPhaseLabel || '研究进行中' }}</span>
+                <span v-if="taskHasProgress">{{ taskProgressPercent }}%</span>
+              </div>
+              <div
+                class="task-bar"
+                :class="{ 'is-indeterminate': !taskHasProgress }"
+                role="progressbar"
+                aria-label="补查进度"
+                :aria-valuemin="0"
+                :aria-valuemax="100"
+                :aria-valuenow="taskHasProgress ? taskProgressPercent : undefined"
+              ><i :style="taskHasProgress ? { width: `${taskProgressPercent}%` } : undefined"></i></div>
               <p class="task-progress-text">{{ snapshot.task.detail ?? '已提交，等待服务端返回进展…' }}</p>
-              <p class="task-hint">{{ fixture ? '离线样例不会自动推进；下面的按钮会演示一轮完整流转。' : '阶段与百分比要等服务端事件，这里显示的是服务端返回的进展原文。' }}</p>
+              <p class="task-hint">{{ fixture ? '离线样例不会自动推进；下面的按钮会演示一轮完整流转。' : taskHasProgress ? '阶段与百分比由服务端任务状态返回。' : '等待服务端返回任务阶段…' }}</p>
             </div>
 
             <div v-else-if="snapshot.task.status === 'completed'" class="task-result">
               <p class="task-result-main">
-                <template v-if="taskResultTotal">本轮补查：<b>+{{ taskResult?.nodes }}</b> 观点 · <b>+{{ taskResult?.edges }}</b> 关系 · <b>+{{ taskResult?.sources }}</b> 材料</template>
-                <template v-else-if="snapshot.task.detail">{{ snapshot.task.detail }}</template>
+                <template v-if="taskResultTotal">本轮补查：<b>+{{ taskCompletedResult?.nodes }}</b> 观点 · <b>+{{ taskCompletedResult?.edges }}</b> 关系 · <b>+{{ taskCompletedResult?.sources }}</b> 材料</template>
+                <template v-else-if="taskResultSummary">{{ taskResultSummary }}</template>
                 <template v-else>这次补查没有新增内容</template>
               </p>
               <p v-if="taskResultTotal" class="task-hint">新增部分在图上标了「新」，20 秒后淡出。</p>
-              <p v-else-if="!snapshot.task.detail" class="task-hint">换个问法，或先调整条件再试。</p>
-              <p v-if="taskResultTotal && snapshot.task.detail" class="task-result-note">{{ snapshot.task.detail }}</p>
+              <p v-else-if="!taskResultSummary" class="task-hint">换个问法，或先调整条件再试。</p>
+              <details v-if="taskReviewReasons.length" class="task-review">
+                <summary>查看 {{ taskReviewReasons.length }} 条待复查说明</summary>
+                <ul>
+                  <li v-for="(reason, index) in taskReviewReasons" :key="index">{{ reason }}</li>
+                </ul>
+              </details>
             </div>
 
             <div v-else-if="snapshot.task.status === 'cancelled'" class="task-result">
@@ -3497,6 +3581,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .source-author-label { color: #6c7a73; }
 .source-quote { margin: 10px 0 8px; padding-left: 10px; border-left: 2px solid #2f4b44; color: #c8cdc5; font-size: 13px; line-height: 1.65; }
 .source-quote.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.source-scope-note { margin: 0 0 8px; color: #92816a; font-size: 11px; line-height: 1.5; }
 .source-more { padding: 0; border: 0; background: none; color: #d1ff45; font-size: 11.5px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .source-more:hover { color: #ff977c; }
 .source-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 10px; font-size: 11.5px; }
@@ -3886,14 +3971,20 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .task-panel .conversation-form { margin-top: auto; }
 .task-elapsed { color: #929b94; font-variant-numeric: tabular-nums; }
 .task-progress { display: flex; flex-direction: column; gap: 6px; }
-.task-bar { position: relative; height: 3px; margin-top: 4px; overflow: hidden; background-color: #232b27; background-image: linear-gradient(90deg, transparent 45%, #d1ff45 50%, transparent 55%); background-size: 300% 100%; animation: task-bar-run 1.6s linear infinite; }
-.task-bar i { display: none; }
+.task-progress-head { display: flex; justify-content: space-between; gap: 12px; color: #aab2aa; font-size: 11px; }
+.task-bar { position: relative; height: 4px; margin-top: 4px; overflow: hidden; background: #232b27; }
+.task-bar i { display: block; height: 100%; background: #d1ff45; transition: width .3s ease; }
+.task-bar.is-indeterminate { background-image: linear-gradient(90deg, transparent 45%, #d1ff45 50%, transparent 55%); background-size: 300% 100%; animation: task-bar-run 1.6s linear infinite; }
+.task-bar.is-indeterminate i { display: none; }
 @keyframes task-bar-run { from { background-position: 100% 0; } to { background-position: 0% 0; } }
 .task-progress-text { margin: 0; color: #e9e8de; font-size: 12px; line-height: 1.5; }
 .task-hint, .task-form-note { margin: 0; color: #929b94; font-size: 11px; line-height: 1.5; }
 .task-result-main { margin: 0; color: #e9e8de; font-size: 12px; line-height: 1.6; }
 .task-result-main b { color: #d1ff45; font-weight: 600; }
-.task-result-note { margin: 0; color: #aab2aa; font-size: 11px; }
+.task-review { margin-top: 2px; color: #aab2aa; font-size: 11px; line-height: 1.55; }
+.task-review summary { color: #cfd8d0; cursor: pointer; }
+.task-review ul { margin: 7px 0 0; padding-left: 17px; }
+.task-review li + li { margin-top: 5px; }
 .task-failure-title { margin: 0; color: #ff735e; font-size: 12px; font-weight: 600; }
 .task-retry { align-self: flex-start; margin-top: 2px; padding: 5px 10px; border: 1px solid #55635d; background: transparent; color: #cfd8d0; font: inherit; font-size: 12px; cursor: pointer; }
 .task-proactive { display: grid; gap: 4px; justify-items: start; }

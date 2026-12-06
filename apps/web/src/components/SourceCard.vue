@@ -31,6 +31,11 @@ const link = computed(() => {
 })
 
 const scopeLabel = computed(() => (props.source.text_scope === 'excerpt' ? '原文摘录' : '来源全文'))
+const scopeNote = computed(() => (
+  props.source.text_scope === 'excerpt'
+    ? '这是检索摘录，不是全文；原站可能要求登录、付费或限制访问。'
+    : ''
+))
 const providerLabel = computed(() => {
   if (props.source.provider === 'fixture') return '离线样例'
   if (props.source.provider === 'zhihu') return '知乎'
@@ -53,6 +58,7 @@ const providerLabel = computed(() => {
     </p>
 
     <blockquote class="source-quote" :class="{ 'is-clamped': isLong && !expanded }">{{ source.text }}</blockquote>
+    <p v-if="scopeNote" class="source-scope-note">{{ scopeNote }}</p>
     <button
       v-if="isLong"
       type="button"
@@ -68,7 +74,7 @@ const providerLabel = computed(() => {
         :href="link.href"
         target="_blank"
         rel="noreferrer noopener"
-      >打开原文 <span aria-hidden="true">↗</span></a>
+      >{{ source.text_scope === 'excerpt' ? '打开来源页' : '打开原文' }} <span aria-hidden="true">↗</span></a>
       <span v-else class="source-no-link">
         {{ source.url ? '链接格式无法识别，请回到原始来源核对' : '这份样例没有附原文链接' }}
       </span>

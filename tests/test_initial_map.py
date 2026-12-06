@@ -98,6 +98,19 @@ def test_no_points_exposes_gap_without_calling_model():
     model.assert_not_awaited()
 
 
+@pytest.mark.parametrize("gap", [None, "null", "  NULL  ", "None", "undefined"])
+def test_null_like_gap_strings_do_not_create_a_gap_node(gap):
+    model = AsyncMock(return_value=json.dumps({
+        "dimensions": [{"question": "提示怎么用？", "groups": [["p1"]], "gap": gap}],
+        "relationships": [],
+    }))
+    exploration = asyncio.run(build_initial_map(
+        "study", "怎么用 AI？", [source("s1")], [claim("p1", "s1")], model,
+    ))
+    assert "initial:gap:1" not in {node.id for node in exploration.nodes}
+    assert all("资料缺口：null" not in node.text for node in exploration.nodes)
+
+
 def test_mixed_group_keeps_claim_and_evidence_and_corrects_support_direction():
     first = claim("p1", "s1")
     evidence = Node(

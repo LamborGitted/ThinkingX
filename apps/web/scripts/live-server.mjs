@@ -67,8 +67,10 @@ async function launch(command, args, options, ready, logPath) {
 export async function startApi({ database, logPath, env = {} }) {
   mkdirSync(dirname(database), { recursive: true })
   const dotenv = resolve(root, '.env')
+  // uv's Windows argument parsing drops backslashes in --env-file paths.
+  const dotenvArgument = dotenv.replaceAll('\\', '/')
   const server = await launch('uv', [
-    'run', '--locked', ...(existsSync(dotenv) ? ['--env-file', dotenv] : []),
+    'run', '--locked', ...(existsSync(dotenv) ? ['--env-file', dotenvArgument] : []),
     'uvicorn', 'apps.api.main:app', '--host', '127.0.0.1', '--port', String(apiPort),
   ], { cwd: root, env: { ...process.env, ...env, PRISM_DB_PATH: database } }, /Uvicorn running on/, logPath)
   try {

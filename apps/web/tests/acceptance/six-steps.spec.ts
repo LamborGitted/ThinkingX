@@ -69,7 +69,8 @@ test('六步验收：输入 → 地图 → 来源 → 条件 → 追问 → 补�
     await expect(page.locator('.source-title')).toHaveText('解题后的复盘')
     await expect(page.locator('.source-author')).toContainText('未提供')
     await expect(page.locator('.source-no-link')).toContainText('这份样例没有附原文链接')
-    note('3 点观点追溯原文', 'copy', '来源卡显示标题、作者缺失提示、无链接说明')
+    await expect(page.locator('.source-scope-note')).toContainText('不是全文')
+    note('3 点观点追溯原文', 'copy', '来源卡显示标题、作者缺失提示、无链接说明和摘录范围边界')
     await shot(page, 'step-3-sources')
   })
 
