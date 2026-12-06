@@ -27,7 +27,7 @@ test('探索不存在时给出专门页面与新建入口', async ({ page }) => 
 
   const screen = page.locator('.error-screen')
   await expect(screen).toContainText('找不到这次探索')
-  await expect(screen).toContainText('这个链接对应不了任何探索')
+  await expect(screen).toContainText('找不到这份地图')
   await expect(screen.getByRole('link', { name: '开始新探索' })).toBeVisible()
   // 404 is not retried: no countdown, no automatic refresh.
   await expect(screen).not.toContainText('后自动重试')
@@ -43,7 +43,7 @@ test('服务端失败后可以手动重试并进入地图', async ({ page }) => 
   })
 
   await page.goto('/?exploration=demo')
-  await expect(page.locator('.error-screen')).toContainText('探索暂不可用')
+  await expect(page.locator('.error-screen')).toContainText('暂时打不开这份地图')
 
   await page.getByRole('button', { name: /立即重试/ }).click()
 
@@ -85,7 +85,7 @@ test('断网时提示暂停并在恢复后自动重新载入', async ({ page }) 
   online = false
   await page.getByRole('button', { name: '重新载入' }).click()
   await expect(page.locator('.connection-banner')).toContainText('网络中断')
-  await expect(page.locator('.connection-banner')).toContainText(/立即重试（\d+s）/)
+  await expect(page.locator('.connection-banner')).toContainText(/立即重试（\d+ 秒后自动重试）/)
   await expect(page.locator('.map-panel')).toBeVisible()
 
   online = true

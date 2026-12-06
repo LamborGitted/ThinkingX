@@ -16,6 +16,6 @@ test('配置故障：缺少知乎密钥明确失败，不能算真实成功', as
   expect((await response.json()).detail).toContain('ZHIHU_ACCESS_SECRET')
   await expect(page.locator('.question-form input')).toHaveValue(question)
   await expect(page.locator('.question-form button')).toBeEnabled()
-  await expect(page.locator('.question-notice')).toContainText(/密钥|ZHIHU_ACCESS_SECRET/)
+  await expect(page.locator('.question-notice')).toHaveText('这次没能生成地图。你的问题已保留，可以稍后重试。')
   await expect(page.locator('.map-node')).toHaveCount(0)
 })

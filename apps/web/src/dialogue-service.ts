@@ -11,12 +11,7 @@ type SubmitDialogue = components['schemas']['SubmitDialogue']
  */
 export class DialogueConflictError extends Error {}
 export class DialogueUnavailableError extends Error {}
-
-export class DialogueRequestError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message)
-  }
-}
+export class DialogueEvidenceError extends Error {}
 
 export interface DialogueRequest {
   nodeId: string | null
@@ -26,16 +21,6 @@ export interface DialogueRequest {
 const INTENT_PATTERN = {
   compare: /对比|比较|差别|区别/,
   research: /补查|查一下|还需要|有没有更多/,
-}
-
-async function errorDetail(response: Response): Promise<string> {
-  try {
-    const body = await response.json() as { detail?: unknown }
-    if (typeof body.detail === 'string') return body.detail
-  } catch {
-    // A proxy or a crash can answer with HTML; fall back to the status line.
-  }
-  return `提问失败（HTTP ${response.status}）`
 }
 
 function readIntent(message: string): DialogueReply['intent'] {
@@ -114,10 +99,15 @@ export async function ask(
   })
 
   if (!response.ok) {
-    const detail = await errorDetail(response)
-    if (response.status === 409) throw new DialogueConflictError(detail)
-    if (response.status === 503) throw new DialogueUnavailableError(detail)
-    throw new DialogueRequestError(detail, response.status)
+    if (response.status === 409) throw new DialogueConflictError()
+    if (response.status === 503) throw new DialogueUnavailableError()
+    if (response.status === 502) {
+      // The same status is also used for upstream failures. Only the known
+      // citation error can be presented as an evidence problem.
+      const body: { detail?: unknown } | null = await response.json().catch(() => null)
+      if (body?.detail === '对话引擎返回的引用编号或原句与材料不符') throw new DialogueEvidenceError()
+    }
+    throw new Error(`Dialogue request failed: HTTP ${response.status}`)
   }
 
   return response.json() as Promise<DialogueReply>

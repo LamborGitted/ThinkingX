@@ -118,11 +118,11 @@ test('服务端未收到请求时，重试复用编号，即使同一探索已�
   await expect.poll(async () => (await lookup(request, backend, exploration.id)).task?.status).toBe('completed')
 
   const { starts, reads, acceptedStarts } = await connectBrowser(page, backend, exploration.id, 'before')
-  const start = page.getByRole('button', { name: '主动补查一次' })
+  const start = page.getByRole('button', { name: '帮我选个方向再查' })
   await expect(start).toBeEnabled()
   expect(starts).toHaveLength(0)
   await start.click()
-  await expect(page.locator('.condition-toast')).toContainText('网络连接中断')
+  await expect(page.locator('.condition-toast')).toContainText('这次没能开始查找')
   expect(reads).toEqual([starts[0].request_id])
   expect((await lookup(request, backend, exploration.id)).task?.id).toBe(previous.id)
 
@@ -138,8 +138,8 @@ test('服务端未收到请求时，重试复用编号，即使同一探索已�
 test('服务端已启动而响应丢失时，页面只读恢复目标和停止入口', async ({ page, request, backend }) => {
   const exploration = await createExploration(request, backend, '等待停止')
   const { starts, reads, acceptedStarts } = await connectBrowser(page, backend, exploration.id, 'after')
-  await page.getByRole('button', { name: '主动补查一次' }).click()
-  await expect(page.locator('.task-state')).toContainText('研究进行中')
+  await page.getByRole('button', { name: '帮我选个方向再查' }).click()
+  await expect(page.locator('.task-state')).toContainText('正在查找')
   await expect(page.locator('.task-query')).toHaveText(acceptedStarts[0].task!.query)
   expect(reads).toEqual([starts[0].request_id])
   expect(starts).toHaveLength(1)
@@ -154,13 +154,13 @@ test('服务端已启动而响应丢失时，页面只读恢复目标和停止�
 test('编号确认接口不可用时，刷新仍恢复地图和停止入口并保留编号', async ({ page, request, backend }) => {
   const exploration = await createExploration(request, backend, '等待停止')
   const { starts, reads, acceptedStarts } = await connectBrowser(page, backend, exploration.id, 'after', () => true)
-  await page.getByRole('button', { name: '主动补查一次' }).click()
-  await expect(page.locator('.condition-toast')).toContainText('网络连接中断')
+  await page.getByRole('button', { name: '帮我选个方向再查' }).click()
+  await expect(page.locator('.condition-toast')).toContainText('暂时无法确认查找是否已开始')
   const requestId = starts[0].request_id
 
   await page.reload()
   await expect(page.locator('.map-node').first()).toBeVisible()
-  await expect(page.locator('.task-state')).toContainText('研究进行中')
+  await expect(page.locator('.task-state')).toContainText('正在查找')
   expect(reads).toEqual([requestId, requestId])
   expect(await page.evaluate(id => sessionStorage.getItem('prism.proactive:' + id), exploration.id)).toBe(requestId)
   expect(starts).toHaveLength(1)
@@ -183,7 +183,7 @@ test('另一标签页修改条件后，主动补查刷新版本并等待用户�
     await route.fulfill({ response: await route.fetch({ url: backend + url.pathname }) })
   })
   await page.goto('/?exploration=' + exploration.id)
-  const start = page.getByRole('button', { name: '主动补查一次' })
+  const start = page.getByRole('button', { name: '帮我选个方向再查' })
   await expect(start).toBeEnabled()
 
   const changed = await request.post(backend + path + '/conditions', {
@@ -193,8 +193,8 @@ test('另一标签页修改条件后，主动补查刷新版本并等待用户�
   const current = await changed.json() as Exploration
   expect(current.condition_version).toBe(exploration.condition_version + 1)
   await start.click()
-  await expect(page.locator('.condition-toast')).toContainText('已同步最新条件和地图')
-  await expect(page.getByRole('button', { name: `修改目标与适用条件（当前条件 v${current.condition_version}）` })).toBeVisible()
+  await expect(page.locator('.condition-toast')).toContainText('地图或条件已更新')
+  await expect(page.getByRole('button', { name: '修改学习目标和使用方式' })).toBeVisible()
   expect(attempts).toHaveLength(1)
   expect(attempts[0]).toMatchObject(versions(exploration))
 
@@ -210,9 +210,9 @@ test('丢失响应的上一轮无增量时，刷新后第一次点击启动新�
   const { starts, reads, acceptedStarts } = await connectBrowser(
     page, backend, exploration.id, 'after', () => confirmationUnavailable,
   )
-  const start = page.getByRole('button', { name: '主动补查一次' })
+  const start = page.getByRole('button', { name: '帮我选个方向再查' })
   await start.click()
-  await expect(page.locator('.condition-toast')).toContainText('网络连接中断')
+  await expect(page.locator('.condition-toast')).toContainText('暂时无法确认查找是否已开始')
   expect(reads).toEqual([starts[0].request_id])
   const original = acceptedStarts[0].task!
   await expect.poll(async () => (await lookup(request, backend, exploration.id)).task?.status).toBe('completed')
