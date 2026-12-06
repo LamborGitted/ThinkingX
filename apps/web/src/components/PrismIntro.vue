@@ -3,19 +3,10 @@ import { gsap } from 'gsap'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 const props = defineProps<{ anchor: HTMLImageElement }>()
-const storageKey = 'prism:seen-intro'
 const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
 const colors = ['var(--question)', '#88baf0', 'var(--source)', '#d1ff45', '#e3c46a', '#f0ac74', 'var(--inference)']
 
-function firstVisit() {
-  try {
-    return window.localStorage.getItem(storageKey) === null
-  } catch {
-    return true
-  }
-}
-
-const visible = ref(!motion.matches && firstVisit())
+const visible = ref(!motion.matches)
 const overlay = ref<HTMLElement>()
 const artwork = ref<HTMLElement>()
 const spectrum = ref<HTMLElement>()
@@ -35,17 +26,17 @@ onMounted(() => {
   const center = artwork.value.getBoundingClientRect()
   const target = props.anchor.getBoundingClientRect()
   const x = target.left + target.width / 2 - (center.left + center.width / 2)
-  const y = target.top + target.height / 2 - (center.top + center.height / 2)
+  const centerY = center.top + center.height / 2
 
-  try {
-    window.localStorage.setItem(storageKey, '1')
-  } catch {
-    // The animation still runs when browser storage is unavailable.
+  // Read the logo position when docking starts, after scroll restoration on reload.
+  const dockY = () => {
+    const rect = props.anchor.getBoundingClientRect()
+    return rect.top + rect.height / 2 - centerY
   }
 
   const signal = listeners.signal
   window.addEventListener('pointerdown', finish, { signal, passive: true })
-  window.addEventListener('scroll', finish, { signal, passive: true })
+  window.addEventListener('wheel', finish, { signal, passive: true })
   window.addEventListener('resize', finish, { signal })
   window.addEventListener('keydown', event => {
     if (event.key === 'Tab' || event.key === 'Escape') finish()
@@ -61,7 +52,7 @@ onMounted(() => {
       ease: 'power3.out',
     })
     .addLabel('dock', '+=0.1')
-    .to(artwork.value, { x, y, duration: 0.56, ease: 'power3.inOut' }, 'dock')
+    .to(artwork.value, { x, y: dockY, duration: 0.56, ease: 'power3.inOut' }, 'dock')
     .to(spectrum.value, { scale: 0.18, opacity: 0, duration: 0.5, ease: 'power2.inOut' }, 'dock')
     .to(badge.value, { opacity: 1, duration: 0.26, ease: 'power2.out' }, 'dock+=0.24')
     .to(overlay.value, { opacity: 0, duration: 0.24, ease: 'power2.out' }, 'dock+=0.52')

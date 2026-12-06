@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-test('plays once in a browser and leaves the question ready to edit', async ({ page }) => {
+test('plays on page load and again on reload', async ({ page }) => {
   await page.goto('/', { waitUntil: 'domcontentloaded' })
   const intro = page.locator('.prism-intro')
   const question = page.getByRole('textbox', { name: '探索问题' })
@@ -20,8 +20,9 @@ test('plays once in a browser and leaves the question ready to edit', async ({ p
   await expect(question).toBeEditable()
 
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await expect(question).toBeEditable()
+  await expect(intro).toBeVisible()
   await expect(intro).toHaveCount(0)
+  await expect(question).toBeEditable()
 })
 
 test('Tab dismisses the intro and moves focus into the workspace', async ({ page }) => {
