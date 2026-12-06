@@ -90,6 +90,41 @@ test('完成但没有新增内容时如实说明，不虚构结果', async ({ pa
   await expect(page.locator('.task-progress')).toHaveCount(0)
 })
 
+test('旧快照仍展示补查结束原因', async ({ page }) => {
+  const initial = structuredClone(example)
+  const detail = '检索没有返回材料'
+  const task = { ...demoTask, status: 'completed', detail }
+  await page.route('**/api/v1/explorations/' + initial.id, route => route.fulfill({ json: { ...initial, task } }))
+
+  await page.goto('/?exploration=' + initial.id)
+  await expect(page.locator('.task-result-main')).toHaveText(detail)
+})
+
+test('没有有效新增时可以查看检索原因，复查原因只出现一次', async ({ page }) => {
+  const initial = structuredClone(example)
+  const finishReason = '检索返回的材料均已存在'
+  const reviewReason = '请核对材料的适用范围'
+  const task = {
+    ...demoTask,
+    status: 'completed',
+    result: {
+      summary: '本轮没有有效新增',
+      added_nodes: 0,
+      added_edges: 0,
+      added_sources: 0,
+      finish_reason: `${finishReason}。1 条已有观点待复查：${reviewReason}`,
+      review_reasons: [reviewReason],
+    },
+  }
+  await page.route('**/api/v1/explorations/' + initial.id, route => route.fulfill({ json: { ...initial, task } }))
+
+  await page.goto('/?exploration=' + initial.id)
+  await expect(page.locator('.task-result-main')).toHaveText(task.result.summary)
+  await page.getByText('查看补查详情', { exact: true }).click()
+  await expect(page.locator('.task-review').getByText(finishReason, { exact: false })).toBeVisible()
+  await expect(page.locator('.task-review').getByText(reviewReason, { exact: false })).toHaveCount(1)
+})
+
 test('阶段、百分比和结构化结果来自服务端，长说明收进待复查列表', async ({ page }) => {
   const initial = structuredClone(example)
   const longDetail = '这段服务端长说明不应再直接铺在结果面板里。'
@@ -133,8 +168,9 @@ test('阶段、百分比和结构化结果来自服务端，长说明收进待�
   }
   await page.reload()
   await expect(page.locator('.task-result-main')).toContainText('+1 观点')
-  await expect(page.locator('.task-result')).not.toContainText(longDetail)
-  await expect(page.locator('.task-review summary')).toContainText('查看 2 条待复查说明')
-  await page.locator('.task-review summary').click()
-  await expect(page.locator('.task-review')).toContainText('理由一：样本范围有限')
+  await expect(page.locator('.task-result').getByText(longDetail)).toBeHidden()
+  await expect(page.locator('.task-result')).not.toContainText('20 秒后淡出')
+  await page.getByText('查看补查详情', { exact: true }).click()
+  await expect(page.locator('.task-review').getByText(longDetail)).toBeVisible()
+  await expect(page.locator('.task-review').getByText('理由一：样本范围有限')).toBeVisible()
 })

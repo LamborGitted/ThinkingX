@@ -45,27 +45,12 @@ condition_status.fields 列出具体的截断或遗漏字段。截断值只展�
 不能仅凭回答中用了“可能”等措辞就通过，仍须辨别它是否把未经证实的效果归因给材料。
 先区分“材料说了什么”和“材料证明了什么”。回答把建议、观点或经验明确归给某条引文，并说明其证据性质（如作者经验、二手转述、个案、缺少统计）时，这是忠实转述，不算未支持；不要要求材料提供它没有声称的实验证明。
 只把回答说成已由材料证实、但引文语境并不支持的效应、数字、因果或适用范围列为 unsupported。回答明确写出“只能说明”“不能推出”“缺少材料”等限度的，不列为 unsupported。
-数组只放最终判定为 unsupported 的结论；不要输出审核过程、解释为何通过，或“这一条不算 unsupported”之类的条目。
+数组只放最终判定为缺乏支持的结论。若一句话同时有忠实转述和未经证实的断言，只列出未经证实的断言及其缺少的证据。省略审核过程和通过理由。
 仅返回 JSON {"unsupported_claims":["回答中缺乏直接依据的具体结论"]}。所有实质性事实都获得支持时才返回空数组。"""
 
 
 class EvidenceReview(WireModel):
     unsupported_claims: list[NonBlankText]
-
-
-_SUPPORTED_MARKERS = (
-    "不算 unsupported",
-    "不属于 unsupported",
-    "不是 unsupported",
-    "不列为 unsupported",
-    "不算未支持",
-    "不属于未支持",
-)
-
-
-def actionable_unsupported(claims: list[str]) -> list[str]:
-    """Drop reviewer explanations that explicitly conclude a claim is supported."""
-    return [claim for claim in claims if not any(marker in claim for marker in _SUPPORTED_MARKERS)]
 
 
 def validate_research_goal(reply: DialogueReply, condition_version: int) -> None:
@@ -176,10 +161,10 @@ class ModelDialogueEngine:
                 {"role": "system", "content": REVIEW_PROMPT},
                 {"role": "user", "content": review_input},
             ]))
-            if unsupported := actionable_unsupported(review.unsupported_claims):
+            if review.unsupported_claims:
                 feedback = {
                     "上次回答": reply.reply[:3000],
-                    "审核意见": [claim[:400] for claim in unsupported[:8]],
+                    "审核意见": [claim[:400] for claim in review.unsupported_claims[:8]],
                 }
                 raise InvalidModelOutput(
                     "回答包含缺少引用支持或超出可见条件的结论，请逐条核对材料并修正或删除相关断言",
@@ -187,5 +172,5 @@ class ModelDialogueEngine:
                 )
 
         return await generate_validated(
-            self.model, SYSTEM_PROMPT, context, parse_result, validate_result=review_evidence,
+            self.model, SYSTEM_PROMPT, dict(context), parse_result, validate_result=review_evidence,
         )

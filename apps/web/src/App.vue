@@ -937,8 +937,21 @@ const taskResultTotal = computed(() => {
   return value ? value.nodes + value.edges + value.sources : 0
 })
 
-const taskResultSummary = computed(() => snapshot.value?.task?.result?.summary ?? '')
-const taskReviewReasons = computed(() => snapshot.value?.task?.result?.review_reasons ?? [])
+const taskResultSummary = computed(() => {
+  const task = snapshot.value?.task
+  return task?.result?.summary ?? (taskResultTotal.value ? '' : task?.detail?.trim() ?? '')
+})
+const taskFinishReason = computed(() => {
+  const task = snapshot.value?.task
+  const reason = task?.result?.finish_reason?.trim() || task?.detail?.trim() || ''
+  return reason === taskResultSummary.value ? '' : reason
+})
+const taskReviewReasons = computed(() => (snapshot.value?.task?.result?.review_reasons ?? []).filter(reason =>
+  !taskFinishReason.value.includes(reason) && !taskResultSummary.value.includes(reason),
+))
+const taskHasRecentDelta = computed(() => taskResultTotal.value > 0 && (
+  recentNodeIds.value.length > 0 || recentEdgeIds.value.length > 0 || recentSourceIds.value.length > 0
+))
 
 const taskPhaseLabels: Record<string, string> = {
   queued: '等待开始',
@@ -967,9 +980,8 @@ function retryResearch() {
   researchAction()
 }
 
-// A07 fallback until `Task.result` ships: keep the previous snapshot's ids and
-// mark whatever appeared. Selection and drag offsets live outside the snapshot,
-// so an incremental update never moves the view.
+// Use the previous snapshot to highlight new map content. Selection and drag
+// offsets live outside the snapshot, so an incremental update never moves the view.
 function clearDelta() {
   window.clearTimeout(deltaTimer)
   recentNodeIds.value = []
@@ -2459,11 +2471,12 @@ onBeforeUnmount(() => {
                 <template v-else-if="taskResultSummary">{{ taskResultSummary }}</template>
                 <template v-else>这次补查没有新增内容</template>
               </p>
-              <p v-if="taskResultTotal" class="task-hint">新增部分在图上标了「新」，20 秒后淡出。</p>
-              <p v-else-if="!taskResultSummary" class="task-hint">换个问法，或先调整条件再试。</p>
-              <details v-if="taskReviewReasons.length" class="task-review">
-                <summary>查看 {{ taskReviewReasons.length }} 条待复查说明</summary>
-                <ul>
+              <p v-if="taskHasRecentDelta" class="task-hint">新增部分在图上标了「新」，20 秒后淡出。</p>
+              <p v-else-if="!taskResultTotal && !taskResultSummary" class="task-hint">换个问法，或先调整条件再试。</p>
+              <details v-if="taskFinishReason || taskReviewReasons.length" class="task-review">
+                <summary>{{ taskFinishReason ? '查看补查详情' : `查看 ${taskReviewReasons.length} 条待复查说明` }}</summary>
+                <p v-if="taskFinishReason">{{ taskFinishReason }}</p>
+                <ul v-if="taskReviewReasons.length">
                   <li v-for="(reason, index) in taskReviewReasons" :key="index">{{ reason }}</li>
                 </ul>
               </details>
