@@ -63,7 +63,7 @@ test('progress dots jump directly to the chosen step', async ({ page }) => {
   await page.locator('.tour-entry').click()
   await page.locator('.tour-dot').nth(2).click()
   await expect(page.locator('.tour-progress')).toHaveText('第 3 / 5 步')
-  await expect(page.locator('.tour-title')).toHaveText('依据与原文')
+  await expect(page.locator('.tour-title')).toHaveText('查看观点依据')
 })
 
 test('renders and opens the tour when localStorage itself is blocked', async ({ page }) => {

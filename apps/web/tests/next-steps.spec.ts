@@ -100,7 +100,7 @@ for (const discovery of [
     const research = page.getByRole('textbox', { name: '补查问题' })
     await expect(research).toHaveValue(researchQuery)
     await expect(research).toBeFocused()
-    await expect(page.getByRole('button', { name: '发起补查', exact: true })).toBeEnabled()
+    await expect(page.getByRole('button', { name: '开始查找', exact: true })).toBeEnabled()
 
     await card.getByRole('button', { name: discovery.askLabel }).click()
     const dialogue = page.locator('.dialogue-form input')
@@ -152,7 +152,7 @@ test('a discovery ask unfolds and reveals its target before selecting it', async
   await page.goto('/?exploration=' + snapshot.id)
 
   await page.getByRole('button', { name: `选择观点：${base.nodes[1].text}` }).click()
-  await page.getByRole('button', { name: '收起选中节点的分支' }).click()
+  await page.getByRole('button', { name: '收起选中卡片的分支' }).click()
   await expect(page.locator('.map-node', { hasText: target.text })).toHaveCount(0)
   await expect(page.locator('.layer-more')).toBeVisible()
 

@@ -101,7 +101,7 @@ test('condition dialog retains focus while submission disables all controls', as
   const pending = new Promise<void>(resolve => { finishRequest = resolve })
   await page.route('**/api/v1/explorations/a11y-demo/conditions', async route => {
     await pending
-    await route.fulfill({ status: 503, json: { detail: '暂时不可用，请重试。' } })
+    await route.fulfill({ status: 503, json: { detail: 'HTTP 503: PRISM_MODEL_API_KEY 未配置' } })
   })
   await openSnapshot(page)
   const trigger = page.locator('.condition-summary')
@@ -123,7 +123,8 @@ test('condition dialog retains focus while submission disables all controls', as
     finishRequest()
   }
 
-  await expect(sheet.locator('.condition-error')).toContainText('暂时不可用')
+  await expect(sheet.locator('.condition-error')).toHaveText('这次没能保存条件。你填写的内容已保留，可以重试。')
+  await expect(sheet.locator('input').first()).toHaveValue('考前复习')
   await page.keyboard.press('Tab')
   await expect(sheet.locator('.condition-close')).toBeFocused()
   await page.keyboard.press('Escape')

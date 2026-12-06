@@ -28,7 +28,7 @@ test('canvas supports fit, keyboard pan and background drag', async ({ page }) =
   await page.mouse.up()
   await expect.poll(() => canvas.evaluate(el => el.scrollLeft)).toBeGreaterThan(panBefore)
 
-  await page.getByRole('button', { name: '适配全部节点' }).click()
+  await page.getByRole('button', { name: '查看地图全貌' }).click()
   await expect
     .poll(() => canvas.evaluate(el => el.scrollWidth <= el.clientWidth + 2))
     .toBe(true)

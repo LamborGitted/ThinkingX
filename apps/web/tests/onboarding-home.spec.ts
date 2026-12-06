@@ -49,6 +49,6 @@ test('starter examples lock while a question is being submitted', async ({ page 
   await examples.first().click()
   await expect(examples.first()).toBeDisabled()
   await expect(page.locator('#question')).toHaveValue(firstQuestion)
-  await expect(page.locator('.question-notice')).toContainText('模型鉴权失败')
+  await expect(page.locator('.question-notice')).toHaveText('这次没能生成地图。你的问题已保留，可以稍后重试。')
   await expect(page.locator('#question')).toHaveValue(firstQuestion)
 })

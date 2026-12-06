@@ -29,7 +29,7 @@ test('a conflicting field shows both values and can adopt the server one', async
   })
 
   await page.goto('/?exploration=' + initial.id)
-  await page.locator('.condition-version').click()
+  await page.locator('.condition-summary').click()
   await page.getByLabel('学习目标', { exact: true }).fill('长期掌握')
 
   state = remote
@@ -37,9 +37,9 @@ test('a conflicting field shows both values and can adopt the server one', async
 
   const conflict = page.locator('.condition-conflict').first()
   await expect(conflict).toBeVisible()
-  await expect(conflict).toContainText('你准备提交：长期掌握')
-  await expect(conflict).toContainText('服务端当前值：通过考试')
-  await expect(page.locator('.condition-flag')).toHaveText('已冲突')
+  await expect(conflict.locator('.condition-conflict-line').nth(0)).toContainText(/你填写的\s*长期掌握/)
+  await expect(conflict.locator('.condition-conflict-line').nth(1)).toContainText(/已保存的\s*通过考试/)
+  await expect(page.locator('.condition-flag')).toHaveText('请确认保留哪一项')
   await expect(page.getByLabel('使用方式', { exact: true })).toHaveValue('和同学讨论')
 
   await page.locator('.condition-adopt').click()
@@ -50,7 +50,7 @@ test('a conflicting field shows both values and can adopt the server one', async
   await expect(page.locator('.condition-submit')).toBeDisabled()
   await expect(page.locator('.condition-submit')).toHaveText('条件未变化')
   await page.getByRole('button', { name: '取消' }).click()
-  await expect(page.locator('.condition-version')).toContainText('v3')
+  await expect(page.locator('.condition-summary')).toContainText('通过考试')
   expect(submissions).toHaveLength(1)
   expect(submissions[0]).toEqual({
     base_condition_version: 2,
@@ -80,19 +80,19 @@ test('a graph conflict refreshes the map and keeps the draft for retry', async (
   })
 
   await page.goto('/?exploration=' + initial.id)
-  await page.locator('.condition-version').click()
+  await page.locator('.condition-summary').click()
   await page.getByLabel('学习目标', { exact: true }).fill('长期掌握')
   await page.getByLabel('使用方式', { exact: true }).fill('独立复盘')
   await page.locator('.condition-submit').click()
 
-  await expect(page.getByRole('alert')).toHaveText('地图已更新。草稿已保留，请基于最新地图重试。')
+  await expect(page.getByRole('alert')).toHaveText('地图已更新。你填写的内容已保留，请再保存一次。')
   await expect(page.getByLabel('学习目标', { exact: true })).toHaveValue('长期掌握')
   await expect(page.getByLabel('使用方式', { exact: true })).toHaveValue('独立复盘')
   await expect(page.locator('.condition-conflict')).toHaveCount(0)
   await expect(page.getByText('地图上的最新观点', { exact: true }).first()).toBeVisible()
   await page.locator('.condition-submit').click()
 
-  await expect(page.locator('.condition-version')).toContainText('v3')
+  await expect(page.locator('.condition-summary')).toContainText('长期掌握')
   expect(submissions).toHaveLength(2)
   expect(submissions[1]).toEqual(submissions[0])
   expect(submissions[1]).toEqual({

@@ -7,8 +7,8 @@ import type { components } from './api.generated'
 import SourceCard from './components/SourceCard.vue'
 import NextStepCard from './components/NextStepCard.vue'
 import TourCard from './components/TourCard.vue'
-import { ConditionConflictError, ConditionRequestError, submitConditions as submitConditionChange } from './condition-service'
-import { ask as askDialogue, DialogueConflictError, DialogueRequestError, DialogueUnavailableError } from './dialogue-service'
+import { ConditionConflictError, submitConditions as submitConditionChange } from './condition-service'
+import { ask as askDialogue, DialogueConflictError, DialogueEvidenceError, DialogueUnavailableError } from './dialogue-service'
 import { diffGraph } from './map/diff'
 import {
   canvasHeightFor,
@@ -83,7 +83,7 @@ const leaveConfirm = ref(false)
 const questionDraft = ref('')
 const questionNotice = ref('')
 const regenOpen = ref(false)
-const questionStage = ref('')
+const creatingExploration = ref(false)
 
 const starterQuestions = [
   'AI 批改作业会让学生更依赖标准答案吗？',
@@ -98,8 +98,6 @@ function startFromExample(question: string): void {
 }
 const questionElapsed = ref(0)
 let questionTicker: number | undefined
-let questionStageA: number | undefined
-let questionStageB: number | undefined
 const conditionSheetOpen = ref(false)
 const conditionBase = ref<Exploration>()
 const conditionDraft = ref<Record<string, string>>({})
@@ -126,7 +124,6 @@ const recentNodeIds = ref<string[]>([])
 const recentEdgeIds = ref<string[]>([])
 const recentSourceIds = ref<string[]>([])
 const deltaNote = ref('')
-const deltaReason = ref('')
 const simBusy = ref(false)
 const recentNodeSet = computed(() => new Set(recentNodeIds.value))
 const recentEdgeSet = computed(() => new Set(recentEdgeIds.value))
@@ -326,7 +323,7 @@ const nodeDialogues = computed(() => {
 })
 
 function sourceTitle(sourceId: string): string {
-  return snapshot.value?.sources.find(source => source.id === sourceId)?.title ?? sourceId
+  return snapshot.value?.sources.find(source => source.id === sourceId)?.title ?? '引用材料'
 }
 const focusSources = computed(() => snapshot.value?.sources.filter(source => expandedNode.value?.source_ids.includes(source.id)) ?? [])
 const conditionKeys = computed(() => Object.keys(conditionDraft.value))
@@ -350,27 +347,27 @@ function provenanceFor(node: Node, cited: number) {
     return {
       tone: 'source',
       label: '来源概括',
-      title: '来源概括：作者原话被压缩成一句',
+      title: '这条观点是根据材料概括的',
       body: cited
-        ? `这条观点概括了 ${cited} 条原文材料。下面保留原句与链接，点开就能核对上下文。`
-        : '这条观点标记为来源概括，但没有引用材料；请回到检索结果核对。',
+        ? `可以在下面查看 ${cited} 条材料的摘录和来源。`
+        : '这条观点暂时没有可供核对的材料。',
     }
   }
   if (node.basis === 'inference') {
     return {
       tone: 'inference',
       label: 'AI 推断',
-      title: node.needs_review ? 'AI 推断 · 待复查：不是作者原话' : 'AI 推断：不是作者原话',
+      title: node.needs_review ? 'AI 的推测还需核对' : '这是 AI 根据材料做出的推测',
       body: cited
-        ? `模型依据 ${cited} 条材料推导出这条观点，仍可能偏离原意；请先看原文再决定是否采信。`
-        : '模型没有给出可核对的材料，请把这条观点当作待验证的假设。',
+        ? `AI 参考了 ${cited} 条材料。可以看看这些材料是否支持这条判断。`
+        : '目前没有材料支持这条推测，可以继续查找。',
     }
   }
   return {
     tone: 'user_input',
     label: '你的输入',
-    title: '你的输入：本轮探索的起点',
-    body: '这条内容来自问题或条件，不是检索结果，因此没有可追溯的原文链接。',
+    title: '这条内容来自你的输入',
+    body: '你的问题和条件决定接下来要找哪些材料。',
   }
 }
 
@@ -386,9 +383,9 @@ let conditionReturnFocus: HTMLElement | null = null
 async function copySourceLink(url: string) {
   try {
     await navigator.clipboard.writeText(url)
-    copyNotice.value = '原文链接已复制'
+    copyNotice.value = '来源链接已复制'
   } catch {
-    copyNotice.value = '浏览器拒绝了复制，请打开原文后手动复制'
+    copyNotice.value = '没能复制链接。可以打开来源页后复制地址。'
   }
   window.clearTimeout(copyTimer)
   copyTimer = window.setTimeout(() => { copyNotice.value = '' }, 2400)
@@ -402,17 +399,17 @@ const nodeLabels: Record<Node['basis'], string> = {
 const kindLabels: Record<Node['kind'], string> = {
   question: '探索问题',
   claim: '主张',
-  premise: '隐含前提',
+  premise: '需要核对的前提',
   evidence: '证据',
   counterexample: '反例',
   user_belief: '用户观点',
 }
 const statusLabels: Record<NonNullable<Exploration['task']>['status'], string> = {
   queued: '等待开始',
-  running: '研究进行中',
+  running: '正在查找',
   completed: '已完成',
   cancelled: '已停止',
-  failed: '研究失败',
+  failed: '本次未完成',
 }
 const intentLabels: Record<DialogueReply['intent'], string> = {
   explain: '解释',
@@ -831,8 +828,7 @@ function resetViewState() {
   for (const shell of shellEls.values()) gsap.set(shell, { x: 0, y: 0 })
 }
 
-// A06: the task panel prefers the server's structured phase/progress/result and
-// falls back to elapsed time plus `detail` for older snapshots.
+// The task panel uses structured progress and translates known older outcomes.
 const stopConfirmOpen = ref(false)
 const taskStartedAt = ref<number | null>(null)
 const taskResult = ref<{ nodes: number; edges: number; sources: number } | null>(null)
@@ -881,6 +877,11 @@ function dismissNextStep(id: string) {
   dismissedNextSteps.value = [...dismissedNextSteps.value, id]
 }
 
+function prepareResearch(query: string) {
+  researchQuery.value = query
+  void nextTick(() => document.querySelector<HTMLInputElement>('[aria-label="补查问题"]')?.focus())
+}
+
 async function useCardAction(card: NextStepCardData, action: CardAction) {
   if (action.kind === 'ask') {
     if (!card.ask || !card.node_id || !nodeById.value.has(card.node_id)) return
@@ -901,9 +902,7 @@ async function useCardAction(card: NextStepCardData, action: CardAction) {
     openConditions()
     return
   }
-  if (!card.query) return
-  researchQuery.value = card.query
-  nextTick(() => document.querySelector<HTMLInputElement>('[aria-label="补查问题"]')?.focus())
+  if (card.query) prepareResearch(card.query)
 }
 
 
@@ -911,19 +910,16 @@ const taskFailure = computed(() => {
   const task = snapshot.value?.task
   if (!task || task.status !== 'failed') return null
   const detail = task.detail ?? ''
-  if (/配额|限流|429|30002/i.test(detail)) {
-    return { title: '知乎检索暂时不可用', hint: '配额已用尽或触发限流。可以等几分钟再试，或把问题问得更具体。' }
+  if (/条件已变化|条件版本已过期|地图已更新/.test(detail)) {
+    return { title: '地图或条件已更新', hint: '请按当前条件重新查找。' }
   }
-  if (/模型|502|JSON|解析|连接/.test(detail)) {
-    return { title: '模型没有给出可用结果', hint: '材料可能已检索到，但抽取观点时失败。稍后重试，或缩小问题范围。' }
+  if (/未配置|尚未配置|请配置|密钥|503/.test(detail)) {
+    return { title: '暂时无法查找材料', hint: '请稍后再试，也可以继续看这份地图。' }
   }
-  if (/未配置|密钥|503/.test(detail)) {
-    return { title: '服务端还没配置检索或模型', hint: '配置 ZHIHU_ACCESS_SECRET 与模型地址后重启服务。' }
+  if (/知乎|配额|限流|429/.test(detail)) {
+    return { title: '暂时无法从知乎查找材料', hint: '请稍后再试，现有地图仍可查看。' }
   }
-  if (/条件已变化|409/.test(detail)) {
-    return { title: '条件已更新，这一轮被取消', hint: '按新条件重新发起补查即可。' }
-  }
-  return { title: '补查中途失败', hint: detail || '服务端没有给出原因。可以重试，也可以先继续读现有的地图。' }
+  return { title: '这次没能完成查找', hint: '可以用原问题重试，也可以继续看这份地图。' }
 })
 
 const taskCompletedResult = computed(() => {
@@ -937,34 +933,34 @@ const taskResultTotal = computed(() => {
   return value ? value.nodes + value.edges + value.sources : 0
 })
 
-const taskResultSummary = computed(() => {
-  const task = snapshot.value?.task
-  return task?.result?.summary ?? (taskResultTotal.value ? '' : task?.detail?.trim() ?? '')
-})
 const taskFinishReason = computed(() => {
   const task = snapshot.value?.task
-  const reason = task?.result?.finish_reason?.trim() || task?.detail?.trim() || ''
-  return reason === taskResultSummary.value ? '' : reason
+  // Result text on older snapshots is free-form. Recognize known outcomes
+  // without forwarding diagnostic details or promising a result we can't verify.
+  const reason = task?.result?.finish_reason || task?.detail || ''
+  if (reason.includes('继续使用前一次取得的材料')) return '有一次没能查到结果，本次使用了已经找到的材料。'
+  if (reason.includes('材料均已存在')) return '找到的材料都已在地图里。'
+  if (reason.includes('检索没有返回材料')) return '这次没有找到相关材料。'
+  if (reason.includes('没有可用的新增观点')) return '找到了一些材料，暂时没有可补充的观点。'
+  return ''
 })
-const taskReviewReasons = computed(() => (snapshot.value?.task?.result?.review_reasons ?? []).filter(reason =>
-  !taskFinishReason.value.includes(reason) && !taskResultSummary.value.includes(reason),
-))
+const taskReviewReasons = computed(() => [...new Set(snapshot.value?.task?.result?.review_reasons ?? [])])
 const taskHasRecentDelta = computed(() => taskResultTotal.value > 0 && (
   recentNodeIds.value.length > 0 || recentEdgeIds.value.length > 0 || recentSourceIds.value.length > 0
 ))
 
 const taskPhaseLabels: Record<string, string> = {
   queued: '等待开始',
-  searching: '检索材料',
-  extracting: '提取观点',
-  linking: '梳理关系',
-  reviewing: '复查引用',
-  saving: '写入地图',
+  searching: '正在查找材料',
+  extracting: '正在整理观点',
+  linking: '正在梳理观点之间的关系',
+  reviewing: '正在核对引用',
+  saving: '正在更新地图',
   completed: '完成',
 }
 const taskPhaseLabel = computed(() => {
   const phase = snapshot.value?.task?.phase
-  return phase ? taskPhaseLabels[phase] ?? phase : ''
+  return phase ? taskPhaseLabels[phase] ?? '正在查找和整理材料' : ''
 })
 const taskHasProgress = computed(() => {
   const task = snapshot.value?.task
@@ -988,7 +984,6 @@ function clearDelta() {
   recentEdgeIds.value = []
   recentSourceIds.value = []
   deltaNote.value = ''
-  deltaReason.value = ''
 }
 
 function noteDelta(previous: Exploration | undefined, next: Exploration) {
@@ -1018,8 +1013,6 @@ function noteDelta(previous: Exploration | undefined, next: Exploration) {
     delta.addedSourceIds.length ? `+${delta.addedSourceIds.length} 材料` : '',
   ].filter(Boolean)
   deltaNote.value = `本轮补查：${parts.join(' · ')}`
-  deltaReason.value = next.task?.result?.summary
-    ?? (delta.versionJump ? `地图 v${next.graph_version - delta.versionJump} → v${next.graph_version}` : '')
   window.clearTimeout(deltaTimer)
   deltaTimer = window.setTimeout(clearDelta, 20000)
 }
@@ -1188,15 +1181,14 @@ async function load(options: { background?: boolean } = {}) {
     lastSyncedAt.value = new Date()
   } catch (cause) {
     const kind = cause instanceof LoadError ? cause.kind : 'server'
-    const message = cause instanceof Error ? cause.message : '无法读取探索。'
     if (background) {
       pollFailures += 1
       syncNotice.value = kind === 'offline'
-        ? '网络中断，地图暂停同步；恢复后会自动重新载入。'
-        : `刷新失败：${message}`
+        ? '网络中断。连接恢复后会自动刷新地图。'
+        : '刷新失败。你仍可以查看当前地图。'
       if (kind !== 'not-found') scheduleRetry()
     } else {
-      error.value = message
+      error.value = cause instanceof LoadError ? cause.message : '暂时打不开这份地图，请稍后再试。'
       errorKind.value = kind
       if (kind !== 'not-found') scheduleRetry()
     }
@@ -1220,19 +1212,16 @@ async function requestJson<T>(path: string, payload?: object, signal?: AbortSign
     throw new LoadError('offline', '网络连接中断，请检查网络后重试。')
   }
   if (!response.ok) {
-    const detail = (await response.json().catch(() => ({}))).detail
     const fallback = response.status === 404
-      ? '没有找到这次探索，链接可能已失效。'
-      : response.status >= 500
-        ? `服务暂时不可用（HTTP ${response.status}）。`
-        : `请求失败（HTTP ${response.status}）。`
+      ? '这份地图的链接可能已失效。'
+      : '这次没能完成操作，请稍后再试。'
     const kind = response.status === 404 ? 'not-found' : 'server'
-    throw new LoadError(kind, typeof detail === 'string' ? detail : fallback, response.status)
+    throw new LoadError(kind, fallback, response.status)
   }
   try {
     return await response.json()
   } catch {
-    throw new LoadError('bad-response', '服务返回的数据无法读取，请稍后重试。')
+    throw new LoadError('bad-response', '这次没能完成操作，请稍后再试。')
   }
 }
 
@@ -1342,22 +1331,16 @@ function startQuestionProgress() {
   stopQuestionProgress()
   const started = Date.now()
   questionElapsed.value = 0
-  questionStage.value = '正在检索知乎材料…'
+  creatingExploration.value = true
   questionTicker = window.setInterval(() => {
     questionElapsed.value = Math.round((Date.now() - started) / 1000)
   }, 1000)
-  questionStageA = window.setTimeout(() => { questionStage.value = '正在抽取观点并整理关系…' }, 5000)
-  questionStageB = window.setTimeout(() => { questionStage.value = '正在写入地图…' }, 14000)
 }
 
 function stopQuestionProgress() {
   window.clearInterval(questionTicker)
-  window.clearTimeout(questionStageA)
-  window.clearTimeout(questionStageB)
   questionTicker = undefined
-  questionStageA = undefined
-  questionStageB = undefined
-  questionStage.value = ''
+  creatingExploration.value = false
 }
 
 async function openQuestion(force = false) {
@@ -1391,12 +1374,11 @@ async function openQuestion(force = false) {
     resetViewState()
     adopt(data)
     conversationDraft.value = ''
-    questionNotice.value = `新探索已建立（条件 v${data.condition_version}）`
+    questionNotice.value = '新地图已生成。'
   } catch (cause) {
-    const message = cause instanceof Error ? cause.message : '创建探索失败，请重试。'
-    questionNotice.value = message.includes('超时')
-      ? `${message}（问题与条件已保留，可以直接重试）`
-      : message
+    questionNotice.value = cause instanceof LoadError && cause.kind === 'offline'
+      ? '暂时连不上服务。你的问题已保留，可以重试。'
+      : '这次没能生成地图。你的问题已保留，可以稍后重试。'
   } finally {
     stopQuestionProgress()
     busy.value = false
@@ -1407,7 +1389,7 @@ function regenerateWithCurrentConditions() {
   void openQuestion(true)
 }
 
-async function submitAction(suffix: string, payload: object): Promise<boolean> {
+async function submitAction(suffix: string, payload: object, failureMessage: string): Promise<boolean> {
   if (!snapshot.value || busy.value) return false
   const id = snapshot.value.id
   const generation = workspaceGeneration
@@ -1417,8 +1399,8 @@ async function submitAction(suffix: string, payload: object): Promise<boolean> {
     if (generation !== workspaceGeneration || snapshot.value?.id !== id) return false
     applySnapshot(updated)
     return true
-  } catch (cause) {
-    showConditionNotice(cause instanceof Error ? cause.message : '提交失败，请重试。')
+  } catch {
+    if (generation === workspaceGeneration && snapshot.value?.id === id) showConditionNotice(failureMessage)
     return false
   } finally {
     busy.value = false
@@ -1429,7 +1411,7 @@ async function addLocalQuestion() {
   const text = conversationDraft.value.trim()
   if (!text) return
   if (fixture) localQuestions.value.push(text)
-  else if (!await submitAction('messages', { text, node_id: selectedId.value || null })) return
+  else if (!await submitAction('messages', { text, node_id: selectedId.value || null }, '这次没能保存问题，请重试。')) return
   conversationDraft.value = ''
 }
 
@@ -1440,7 +1422,8 @@ async function researchAction() {
     stopConfirmOpen.value = true
   } else if (researchQuery.value.trim()) {
     stopConfirmOpen.value = false
-    await submitAction('tasks', { query: researchQuery.value.trim(), base_condition_version: data.condition_version })
+    await submitAction('tasks', { query: researchQuery.value.trim(), base_condition_version: data.condition_version },
+      '这次没能开始查找。请刷新地图后重试。')
   }
 }
 
@@ -1471,7 +1454,7 @@ async function startProactiveResearch() {
       const refreshed = await refreshSnapshot().catch(() => undefined)
       if (!sameWorkspace()) return
       if (refreshed) {
-        showConditionNotice(taskActive.value ? '已有补查任务在运行。' : '已同步最新条件和地图，请确认后再发起主动补查。')
+        showConditionNotice(taskActive.value ? '已经在查找材料了。' : '地图或条件已更新。确认后可以再让 Prism 帮你选方向。')
         return
       }
     } else if (cause instanceof LoadError && (cause.status === undefined || cause.status === 408 || cause.status >= 500)) {
@@ -1480,12 +1463,14 @@ async function startProactiveResearch() {
         if (!sameWorkspace()) return
         applySnapshot(checked.exploration)
         if (checked.accepted) return
+        showConditionNotice('这次没能开始查找。可以再试一次。')
+        return
       } catch {
         if (!sameWorkspace()) return
         scheduleRetry()
       }
     }
-    showConditionNotice(cause instanceof Error ? cause.message : '提交失败，请重试。')
+    showConditionNotice('暂时无法确认查找是否已开始。你可以刷新地图后再试。')
   } finally {
     busy.value = false
   }
@@ -1499,7 +1484,8 @@ async function confirmStop() {
   const data = snapshot.value
   if (!data?.task) return
   stopConfirmOpen.value = false
-  await submitAction(`tasks/${encodeURIComponent(data.task.id)}/stop`, {})
+  await submitAction(`tasks/${encodeURIComponent(data.task.id)}/stop`, {},
+    '暂时无法确认是否已停止。请稍后重试。')
 }
 
 async function refreshSnapshot() {
@@ -1546,7 +1532,14 @@ async function askSelectedNode() {
     } else {
       // The server saves the turn before it answers, so re-reading keeps the
       // page and the stored history identical after a refresh.
-      await refreshSnapshot()
+      try {
+        await refreshSnapshot()
+      } catch {
+        if (generation === workspaceGeneration) {
+          dialogueError.value = '回答已保存，暂时无法显示。刷新地图后可以查看。'
+        }
+        return
+      }
       if (generation !== workspaceGeneration) return
     }
     if (reply.research_goal) showConditionNotice(`建议补查：${reply.research_goal}`)
@@ -1556,18 +1549,15 @@ async function askSelectedNode() {
     if (cause instanceof DialogueConflictError) {
       const latest = await refreshSnapshot().catch(() => undefined)
       if (generation !== workspaceGeneration) return
-      dialogueError.value = latest ? '上下文已更新，已重新载入探索。请确认后再次提问。' : '上下文已更新，请重新载入探索后再次提问。'
+      dialogueError.value = latest ? '地图或条件已更新。看一下最新内容，再继续提问。' : '请先刷新地图，再用原问题提问。'
     } else if (cause instanceof DialogueUnavailableError) {
-      dialogueError.value = `${cause.message}。这条提问没有保存。`
-    } else if (cause instanceof DialogueRequestError && cause.status === 502) {
-      // The server rejects answers whose claims are not backed by the visible
-      // material. That is a content problem, not an outage: keep the question so
-      // the reader can retry or rephrase.
-      dialogueError.value = '回答没有通过引用校验（不是服务故障）：结论缺少材料支撑。可以换一个更具体的问法，或重试这一问。'
+      dialogueError.value = '暂时无法回答。这条提问还没保存，请稍后再试。'
+    } else {
+      dialogueError.value = cause instanceof DialogueEvidenceError
+        ? '没能核对回答中的引用。可以问得更具体，或用原问题重试。'
+        : '这次没能完成提问。可以用原问题重试。'
       dialogueDraft.value = message
       dialogueRetryMessage.value = message
-    } else {
-      dialogueError.value = cause instanceof Error ? cause.message : '提问失败，请重试。'
     }
   } finally {
     if (generation === workspaceGeneration) dialogueSending.value = false
@@ -1785,7 +1775,7 @@ async function submitConditionsDraft() {
     const adopted = await submitConditionChange(current, next)
     applySnapshot(adopted)
     closeConditions()
-    showConditionNotice(`条件 v${adopted.condition_version} 已采用，之后的补查按新条件进行。`)
+    showConditionNotice('条件已保存。下次查找材料时会使用新条件。')
   } catch (cause) {
     if (cause instanceof ConditionConflictError) {
       const graphConflict = cause.kind === 'graph_version'
@@ -1794,11 +1784,11 @@ async function submitConditionsDraft() {
         if (graphConflict && latest?.id === current.id && latest.condition_version === current.condition_version
           && latest.graph_version > current.graph_version) {
           conditionBase.value = latest
-          conditionError.value = '地图已更新。草稿已保留，请基于最新地图重试。'
+          conditionError.value = '地图已更新。你填写的内容已保留，请再保存一次。'
           return
         }
         if (!latest || latest.id !== current.id || latest.condition_version <= current.condition_version) {
-          conditionError.value = `${graphConflict ? '地图' : '条件'}已更新，当前版本尚未载入。草稿已保留，请重试。`
+          conditionError.value = `${graphConflict ? '地图' : '条件'}已更新，暂时无法刷新。你填写的内容已保留，请重试。`
           return
         }
         const edits = Object.entries(next).filter(([key, value]) => value !== current.conditions[key])
@@ -1807,14 +1797,14 @@ async function submitConditionsDraft() {
           .map(([key]) => key)
         conditionBase.value = latest
         conditionDraft.value = { ...latest.conditions, ...Object.fromEntries(edits) }
-        conditionError.value = '条件已在别处更新：请选择保留哪个值，其余字段已采用服务端最新值。'
+        conditionError.value = conflictingFields.value.length
+          ? '这些条件已在别处修改。请确认要保留的内容，其他条件已更新。'
+          : '条件已更新。你填写的内容已保留，请确认后保存。'
       } catch {
-        conditionError.value = `${graphConflict ? '地图' : '条件'}已更新，暂时无法读取最新版本。草稿已保留，请稍后重试。`
+        conditionError.value = `${graphConflict ? '地图' : '条件'}已更新，暂时无法刷新。你填写的内容已保留，请稍后重试。`
       }
-    } else if (cause instanceof ConditionRequestError) {
-      conditionError.value = cause.detail || `提交条件失败（HTTP ${cause.status}），请稍后重试。`
     } else {
-      conditionError.value = '提交条件失败，请稍后重试。'
+      conditionError.value = '这次没能保存条件。你填写的内容已保留，可以重试。'
     }
   } finally {
     submittingConditions.value = false
@@ -1988,13 +1978,12 @@ onBeforeUnmount(() => {
             type="button"
             class="condition-summary"
             aria-haspopup="dialog"
-            :aria-label="`修改目标与适用条件（当前条件 v${snapshot.condition_version}）`"
+            aria-label="修改学习目标和使用方式"
             :title="conditionValuesText"
             :disabled="busy"
             @click="openConditions(undefined, $event)"
           >
-            <span class="condition-version">条件 v{{ snapshot.condition_version }}</span>
-            <span class="condition-values">{{ conditionValuesText }}</span>
+            <span class="condition-values">{{ conditionValuesText || '设置学习目标' }}</span>
             <span class="condition-caret" aria-hidden="true">▾</span>
           </button>
         </div>
@@ -2015,12 +2004,12 @@ onBeforeUnmount(() => {
       <span class="connection-dot" :class="{ 'is-offline': offline }" aria-hidden="true"></span>
       <span class="connection-text">{{ syncNotice || '网络已断开，恢复后会自动重新载入。' }}</span>
       <span v-if="lastSyncedAt" class="connection-time">上次同步 {{ lastSyncedAt.toLocaleTimeString('zh-CN', { hour12: false }) }}</span>
-      <button v-if="retryingIn > 0" type="button" class="banner-action" @click="load()">立即重试（{{ retryingIn }}s）</button>
+      <button v-if="retryingIn > 0" type="button" class="banner-action" @click="load()">立即重试（{{ retryingIn }} 秒后自动重试）</button>
       <button v-else type="button" class="banner-action" @click="load()">重新载入</button>
     </div>
 
     <div v-if="leaveConfirm" class="leave-confirm" role="alertdialog" aria-labelledby="leave-confirm-text">
-      <p id="leave-confirm-text">补查还在进行。开始新探索会离开当前页面，服务端的这一轮补查不会自动停止。</p>
+      <p id="leave-confirm-text">正在查找材料。离开后，这次查找会继续。</p>
       <div class="leave-confirm-actions">
         <a :href="locationPath" class="primary-button">还是离开</a>
         <button type="button" class="quiet-button" @click="leaveConfirm = false">留在这里</button>
@@ -2041,14 +2030,14 @@ onBeforeUnmount(() => {
 
     <section v-else-if="error" class="state-screen error-screen" role="alert">
       <p class="state-eyebrow">{{ errorKind === 'not-found' ? '找不到这次探索' : errorKind === 'offline' ? '连接中断' : '暂时无法载入' }}</p>
-      <h1>{{ errorKind === 'not-found' ? '这个链接对应不了任何探索' : errorKind === 'offline' ? '网络似乎断开了' : '探索暂不可用' }}</h1>
+      <h1>{{ errorKind === 'not-found' ? '找不到这份地图' : errorKind === 'offline' ? '暂时连不上服务' : '暂时打不开这份地图' }}</h1>
       <p v-if="errorKind !== 'not-found'">{{ error }}</p>
-      <p v-if="errorKind === 'not-found'" class="state-hint">链接可能被改动，或者这次探索已被删除。已保存的探索可以重新检索一次。</p>
+      <p v-if="errorKind === 'not-found'" class="state-hint">链接可能已失效。你可以开始查一个新问题。</p>
       <p v-else-if="errorKind === 'offline'" class="state-hint">恢复网络后会自动重新载入，也可以现在手动重试。</p>
-      <p v-else class="state-hint">服务可能在重启或暂时过载，稍后会自动按退避间隔重试。</p>
+      <p v-else class="state-hint">稍后会自动重试，也可以现在重试。</p>
       <div class="state-actions">
         <button v-if="errorKind !== 'not-found'" class="primary-button" type="button" @click="load()">
-          立即重试<span v-if="retryingIn > 0" class="retry-countdown"> · {{ retryingIn }}s 后自动重试</span>
+          立即重试<span v-if="retryingIn > 0" class="retry-countdown"> · {{ retryingIn }} 秒后自动重试</span>
         </button>
         <a v-if="!fixture" :class="errorKind === 'not-found' ? 'state-primary-link' : 'state-secondary-link'" :href="locationPath" @click="onLeaveClick">开始新探索</a>
         <button v-else class="quiet-button" type="button" @click="load()">重新载入样例</button>
@@ -2071,8 +2060,8 @@ onBeforeUnmount(() => {
           <p v-if="!busy" class="question-entry-hint">
             输入问题后按 <kbd>回车</kbd> 开始<span v-if="fixture">；离线样例不会真的检索</span>
           </p>
-          <p v-if="busy && questionStage" class="question-progress" role="status">
-            {{ questionStage }} <span>已用 {{ questionElapsed }}s · 阶段为估算</span>
+          <p v-if="creatingExploration" class="question-progress" role="status">
+            正在查找材料并整理观点… <span>已等待 {{ questionElapsed }} 秒</span>
           </p>
           <div v-if="regenOpen" class="regen-notice" role="status">
             <p>这已经是当前探索。要按现在的条件重新生成，还是继续看当前地图？</p>
@@ -2088,12 +2077,11 @@ onBeforeUnmount(() => {
       <section v-if="!snapshot" class="empty-start" aria-labelledby="empty-title">
         <p class="empty-eyebrow">第一次探索</p>
         <h1 id="empty-title">从一个真问题开始</h1>
-        <p class="empty-lead">输入后，Prism 会检索知乎材料、抽取观点、生成一张可追溯的认知地图。通常需要 15–40 秒。</p>
+        <p class="empty-lead">输入一个问题，Prism 会从知乎找相关材料，整理成一张带出处的观点地图。通常需要几十秒。</p>
         <div class="empty-examples" aria-label="可以试的问题">
           <p>不知道问什么，可以先试这些：</p>
           <button v-for="q in starterQuestions" :key="q" type="button" class="empty-example" :disabled="busy || submittingConditions" @click="startFromExample(q)">{{ q }}</button>
         </div>
-        <p class="empty-note">前提：服务端已配置知乎检索与模型密钥。失败时页面会显示具体原因。</p>
       </section>
 
       <template v-if="snapshot">
@@ -2114,7 +2102,7 @@ onBeforeUnmount(() => {
               <button type="button" aria-label="重置缩放" title="重置缩放" :disabled="zoom === 1" @click="zoom = 1">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 8A6 6 0 1 1 4 11M4.5 4.5V8H8" /></svg>
               </button>
-              <button type="button" aria-label="适配全部节点" title="适配全部节点（0）" @click="fitMap">
+              <button type="button" aria-label="查看地图全貌" title="查看地图全貌（0）" @click="fitMap">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8V4h4M12 4h4v4M16 12v4h-4M8 16H4v-4" /></svg>
               </button>
               <button type="button" aria-label="复位卡片位置" title="复位卡片位置" :disabled="!hasOffsets" @click="resetPositions">
@@ -2123,8 +2111,8 @@ onBeforeUnmount(() => {
               <button v-if="hasRounds" class="round-tool" type="button" aria-label="按轮次整理卡片" title="按轮次整理卡片" @click="organizeByRound">按轮次</button>
               <button class="branch-toggle" type="button" :disabled="!selectedHasChildren"
                 :aria-pressed="selectedBranchCollapsed"
-                :aria-label="selectedBranchCollapsed ? '展开选中节点的分支' : '收起选中节点的分支'"
-                :title="selectedBranchCollapsed ? '展开选中节点的分支' : '收起选中节点的分支'"
+                :aria-label="selectedBranchCollapsed ? '展开选中卡片的分支' : '收起选中卡片的分支'"
+                :title="selectedBranchCollapsed ? '展开选中卡片的分支' : '收起选中卡片的分支'"
                 @click="toggleSelectedBranch">
                 <svg viewBox="0 0 20 20" aria-hidden="true">
                   <path :d="selectedBranchCollapsed ? 'm5 11 5-5 5 5' : 'm5 7 5 5 5-5'" />
@@ -2133,14 +2121,14 @@ onBeforeUnmount(() => {
             </div>
             <div class="map-count">
               <strong>{{ visibleGraphNodes.length }}</strong>
-              <span v-if="hiddenNodeIds.size">/ {{ snapshot.nodes.length }}</span><span>个节点</span><i></i>
+              <span v-if="hiddenNodeIds.size">/ {{ snapshot.nodes.length }}</span><span>张卡片</span><i></i>
               <strong>{{ visibleGraphEdges.length }}</strong>
               <span v-if="hiddenNodeIds.size">/ {{ snapshot.edges.length }}</span><span>条关系</span>
               <span v-if="hiddenNodeIds.size" class="fold-summary">已折叠 {{ hiddenNodeIds.size }}</span>
             </div>
           </header>
 
-          <div class="map-legend" aria-label="节点图例">
+          <div class="map-legend" aria-label="卡片类型">
             <span><i class="legend-mark source-mark"></i>来源观点</span>
             <span><i class="legend-mark inference-mark"></i>AI 推断</span>
             <span><i class="legend-mark question-mark"></i>研究问题</span>
@@ -2152,8 +2140,7 @@ onBeforeUnmount(() => {
           <div v-if="deltaNote" class="delta-strip" role="status" aria-live="polite">
             <span class="delta-badge">新增</span>
             <span>{{ deltaNote }}</span>
-            <span v-if="deltaReason" class="delta-reason">{{ deltaReason }}</span>
-            <button type="button" class="delta-dismiss" aria-label="关闭增量提示" @click="clearDelta">×</button>
+            <button type="button" class="delta-dismiss" aria-label="关闭新内容提示" @click="clearDelta">×</button>
           </div>
           <button v-if="expandedLayers.size" type="button" class="layer-reset" @click="expandedLayers = new Set()">
             收起长列
@@ -2252,7 +2239,7 @@ onBeforeUnmount(() => {
                   v-if="hiddenCount(node.id)"
                   type="button"
                   class="node-fold"
-                  :aria-label="`展开 ${hiddenCount(node.id)} 个被折叠的节点`"
+                  :aria-label="`展开 ${hiddenCount(node.id)} 张已收起的卡片`"
                   @click.stop="toggleBranch(node.id)"
                 >+{{ hiddenCount(node.id) }}</button>
 
@@ -2266,7 +2253,7 @@ onBeforeUnmount(() => {
                 >展开</button>
               </div>
 
-              <span v-if="!visibleGraphNodes.length" class="empty-map">当前探索还没有观点节点。</span>
+              <span v-if="!visibleGraphNodes.length" class="empty-map">这份地图还没有观点卡片。</span>
             </div>
           </div>
           <div v-if="layerOverflow.length" class="layer-fold-bar">
@@ -2325,12 +2312,12 @@ onBeforeUnmount(() => {
               @copy="copySourceLink"
             />
 
-            <p v-if="!sources.length" class="no-source">这个节点目前没有引用材料。它可能是研究问题，也可能是待核实的推断。</p>
+            <p v-if="!sources.length" class="no-source">这张卡片暂时没有可供核对的材料。</p>
           </section>
 
           <div class="evidence-key">
             <span class="key-facets"><i></i><i></i><i></i></span>
-            <p><strong>来源概括</strong>来自材料；<strong>AI 推断</strong>仍需依据核验。</p>
+            <p><strong>来源概括</strong>是对材料的整理。<strong>AI 推断</strong>是根据材料做出的推测，还需要核对。</p>
           </div>
 
           <section class="dialogue-section" aria-labelledby="dialogue-title">
@@ -2346,7 +2333,7 @@ onBeforeUnmount(() => {
                 <p class="dialogue-meta">
                   <span class="dialogue-intent" :class="`intent-${turn.response.intent}`">{{ intentLabels[turn.response.intent] }}</span>
                   <span v-if="turn.response.citations.length">{{ turn.response.citations.length }} 条引用</span>
-                  <span v-if="turn.request.condition_version !== snapshot.condition_version">按条件 v{{ turn.request.condition_version }} 回答</span>
+                  <span v-if="turn.request.condition_version !== snapshot.condition_version">按之前的条件回答</span>
                 </p>
                 <div v-if="turn.response.citations.length" class="dialogue-citations">
                   <button
@@ -2362,8 +2349,14 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
                 <p v-if="turn.response.research_goal" class="dialogue-goal">
-                  建议补查：{{ turn.response.research_goal }}
-                  <button type="button" class="dialogue-goal-button" disabled title="补查任务由研究任务面板发起">待补查接口</button>
+                  建议再查 {{ turn.response.research_goal }}
+                  <button
+                    v-if="!fixture && !taskActive"
+                    type="button"
+                    class="dialogue-goal-button"
+                    :disabled="busy"
+                    @click="prepareResearch(turn.response.research_goal!)"
+                  >填到查找框</button>
                 </p>
               </article>
             </div>
@@ -2386,13 +2379,13 @@ onBeforeUnmount(() => {
               {{ dialogueError }}
               <button v-if="dialogueRetryMessage" type="button" class="dialogue-retry" @click="retryDialogue">用原问题重试</button>
             </p>
-            <p class="dialogue-hint">{{ fixture ? '离线模拟回答，只复用样例材料；真实回答需要 B04 对话引擎。' : '回答会引用这条观点的材料，不会改写地图；补查请用右侧任务面板。' }}</p>
+            <p class="dialogue-hint">{{ fixture ? '这里用样例材料展示回答和引用。' : '可以问这条观点有哪些依据。想找新材料，请用「查找更多材料」。' }}</p>
           </div>
         </aside>
 
         <aside v-else class="detail-panel empty-detail">
           <h2>选择一个观点</h2>
-          <p>查看它的来源、作者和原文摘录。</p>
+          <p>查看它的来源、作者和材料摘录。</p>
         </aside>
       </section>
 
@@ -2428,28 +2421,27 @@ onBeforeUnmount(() => {
               <input v-model="conversationDraft" aria-label="加入待查清单的问题" placeholder="例如：为什么这个前提需要复查？">
               <button class="send-button" type="submit" :disabled="busy || !conversationDraft.trim()">加入清单</button>
             </form>
-            <span class="local-note">{{ fixture ? '问题仅保存在当前页面。' : '会随探索保存；要真正检索，请到右侧「研究任务」发起补查。' }}</span>
+            <span class="local-note">{{ fixture ? '问题只在这次看样例时保留。' : '问题会随地图保存。想找新材料，请用「查找更多材料」。' }}</span>
           </div>
         </div>
 
-        <aside class="task-panel" data-tour="research" aria-label="研究任务">
+        <aside class="task-panel" data-tour="research" aria-label="查找更多材料">
           <div class="bottom-title">
-            <strong>发起补查</strong>
-            <span class="task-query">{{ snapshot.task?.query ?? '暂无进行中的研究' }}</span>
+            <strong>查找更多材料</strong>
+            <span v-if="snapshot.task" class="task-query">{{ snapshot.task.query }}</span>
           </div>
 
           <template v-if="snapshot.task">
             <div class="task-state" role="status" aria-live="polite">
               <span class="task-indicator" :class="`task-${snapshot.task.status}`"></span>
-              <span>{{ statusLabels[snapshot.task.status] }}</span>
-              <span v-if="snapshot.task.trigger === 'proactive'" class="task-version">主动补查</span>
-              <span v-if="taskActive" class="task-elapsed">已运行 {{ elapsedLabel }}</span>
-              <span class="task-version">条件 v{{ snapshot.task.condition_version }}</span>
+              <span>{{ fixture && taskActive && !simBusy ? '样例任务' : statusLabels[snapshot.task.status] }}</span>
+              <span v-if="snapshot.task.trigger === 'proactive'" class="task-version">Prism 选的方向</span>
+              <span v-if="taskActive && !fixture" class="task-elapsed">已等待 {{ elapsedLabel }}</span>
             </div>
 
             <div v-if="taskActive" class="task-progress">
               <div class="task-progress-head">
-                <span>{{ taskPhaseLabel || '研究进行中' }}</span>
+                <span>{{ taskPhaseLabel || (fixture ? '看样例时可试一次查找' : '正在查找和整理材料') }}</span>
                 <span v-if="taskHasProgress">{{ taskProgressPercent }}%</span>
               </div>
               <div
@@ -2461,21 +2453,18 @@ onBeforeUnmount(() => {
                 :aria-valuemax="100"
                 :aria-valuenow="taskHasProgress ? taskProgressPercent : undefined"
               ><i :style="taskHasProgress ? { width: `${taskProgressPercent}%` } : undefined"></i></div>
-              <p class="task-progress-text">{{ snapshot.task.detail ?? '已提交，等待服务端返回进展…' }}</p>
-              <p class="task-hint">{{ fixture ? '离线样例不会自动推进；下面的按钮会演示一轮完整流转。' : taskHasProgress ? '阶段与百分比由服务端任务状态返回。' : '等待服务端返回任务阶段…' }}</p>
             </div>
 
             <div v-else-if="snapshot.task.status === 'completed'" class="task-result">
               <p class="task-result-main">
-                <template v-if="taskResultTotal">本轮补查：<b>+{{ taskCompletedResult?.nodes }}</b> 观点 · <b>+{{ taskCompletedResult?.edges }}</b> 关系 · <b>+{{ taskCompletedResult?.sources }}</b> 材料</template>
-                <template v-else-if="taskResultSummary">{{ taskResultSummary }}</template>
-                <template v-else>这次补查没有新增内容</template>
+                <template v-if="taskResultTotal">这次补充了 <b>{{ taskCompletedResult?.nodes }}</b> 条观点、<b>{{ taskCompletedResult?.edges }}</b> 条关系和 <b>{{ taskCompletedResult?.sources }}</b> 条材料。</template>
+                <template v-else>{{ taskFinishReason || '这次没有内容可补充。' }}</template>
               </p>
-              <p v-if="taskHasRecentDelta" class="task-hint">新增部分在图上标了「新」，20 秒后淡出。</p>
-              <p v-else-if="!taskResultTotal && !taskResultSummary" class="task-hint">换个问法，或先调整条件再试。</p>
-              <details v-if="taskFinishReason || taskReviewReasons.length" class="task-review">
-                <summary>{{ taskFinishReason ? '查看补查详情' : `查看 ${taskReviewReasons.length} 条待复查说明` }}</summary>
-                <p v-if="taskFinishReason">{{ taskFinishReason }}</p>
+              <p v-if="taskHasRecentDelta" class="task-hint">可以在地图上看标有「新」的内容。</p>
+              <p v-if="!taskResultTotal" class="task-hint">可以换个更具体的问题，或调整条件再试。</p>
+              <details v-if="(taskResultTotal && taskFinishReason) || taskReviewReasons.length" class="task-review">
+                <summary>{{ taskResultTotal && taskFinishReason ? '查看查找结果' : `查看 ${taskReviewReasons.length} 条需要核对的说明` }}</summary>
+                <p v-if="taskResultTotal && taskFinishReason">{{ taskFinishReason }}</p>
                 <ul v-if="taskReviewReasons.length">
                   <li v-for="(reason, index) in taskReviewReasons" :key="index">{{ reason }}</li>
                 </ul>
@@ -2483,8 +2472,8 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-else-if="snapshot.task.status === 'cancelled'" class="task-result">
-              <p class="task-result-main">已停止，本轮没有写入新内容。</p>
-              <p class="task-hint">{{ snapshot.task.detail ?? '需要时可以直接重新发起补查。' }}</p>
+              <p class="task-result-main">这次查找已停止，结果不会加到地图上。</p>
+              <p class="task-hint">{{ snapshot.task.condition_version !== snapshot.condition_version ? '条件已更新，可以按新条件再查。' : '需要时可以再查一次。' }}</p>
             </div>
 
             <div v-else-if="snapshot.task.status === 'failed'" class="task-failure" role="alert">
@@ -2493,10 +2482,10 @@ onBeforeUnmount(() => {
               <button class="task-retry" type="button" @click="retryResearch">按同样的问题重试</button>
             </div>
           </template>
-          <p v-else class="task-hint">还没有发起补查。补查会检索新材料并改写地图；输入一个问题开始，或先从右侧「问这条」里问出「需补查」。</p>
+          <p v-else class="task-hint">想弄清哪一点？输入问题，有新材料就补到地图上。</p>
 
           <div v-if="stopConfirmOpen" class="task-confirm" role="group" aria-label="确认停止补查">
-            <p>停止后这一轮的结果不会写入地图。</p>
+            <p>停止后，这次查找的结果不会加到地图上。</p>
             <div class="task-confirm-actions">
               <button type="button" @click="confirmStop">停止</button>
               <button type="button" @click="cancelStop">继续等待</button>
@@ -2504,22 +2493,21 @@ onBeforeUnmount(() => {
           </div>
 
           <button v-if="fixture" class="sim-research" type="button" :disabled="simBusy || busy" @click="simulateResearch">
-            {{ simBusy ? '模拟补查中…' : '离线模拟一次补查' }}
+            {{ simBusy ? '正在演示…' : '看一次查找示例' }}
           </button>
-          <p v-if="fixture" class="sim-note">演示状态流转与增量高亮，不调用真实检索。</p>
+          <p v-if="fixture" class="sim-note">用一条样例材料演示地图会怎样变化。</p>
           <form v-if="!fixture" class="conversation-form" @submit.prevent="researchAction">
             <input v-model="researchQuery" aria-label="补查问题" :placeholder="taskActive ? '补查进行中…' : '输入要补查的问题'" :disabled="busy || taskActive">
-            <button type="submit" :disabled="busy || (!taskActive && !researchQuery.trim())">{{ taskActive ? '停止补查' : '发起补查' }}</button>
+            <button type="submit" :disabled="busy || (!taskActive && !researchQuery.trim())">{{ taskActive ? '停止补查' : '开始查找' }}</button>
           </form>
-          <p v-if="!fixture" class="task-form-note">发起补查会检索新材料并改写地图，不只是问答。</p>
           <div v-if="!fixture" class="task-proactive">
             <button
               class="task-retry"
               type="button"
               :disabled="busy || taskActive || submittingConditions"
               @click="startProactiveResearch"
-            >主动补查一次</button>
-            <p class="task-form-note">按当前条件选择一个研究目标，检索并补充地图。</p>
+            >帮我选个方向再查</button>
+            <p class="task-form-note">Prism 会按你的学习目标和使用方式选一个问题，继续查找材料。</p>
           </div>
         </aside>
       </section>
@@ -2569,7 +2557,7 @@ onBeforeUnmount(() => {
             />
           </section>
 
-          <p v-if="!focusSources.length && !focusRelations.length" class="focus-empty">这个节点还没有引用材料，也没有已记录的关系。</p>
+          <p v-if="!focusSources.length && !focusRelations.length" class="focus-empty">这张卡片暂时没有引用材料或相关观点。</p>
           <footer class="focus-foot">拖动地图卡片可重新排布，关系边会跟随；按 Esc 收起。</footer>
         </article>
       </div>
@@ -2587,25 +2575,24 @@ onBeforeUnmount(() => {
         >
           <header class="condition-head">
             <div>
-              <p class="condition-eyebrow">目标与适用条件</p>
-              <h2 id="condition-title">换一组条件，再看这条路</h2>
+              <h2 id="condition-title">修改学习目标和使用方式</h2>
             </div>
             <button type="button" class="condition-close" aria-label="关闭条件面板" :disabled="submittingConditions" @click="closeConditions()">×</button>
           </header>
 
-          <p class="condition-hint">条件决定材料范围与复查标准；改完提交后，结论会按新条件重新审视。</p>
+          <p class="condition-hint">保存后，Prism 会按你的设置重新检查哪些观点适用。</p>
 
           <p class="condition-goal">
-            <span>当前目标</span>
+            <span>当前问题</span>
             <strong>{{ snapshot.question }}</strong>
-            <em>目标决定材料范围；换问题会开始一次新的探索，不在这里改。</em>
+            <em>想换一个问题，可以回到顶部搜索框。</em>
           </p>
 
           <form class="condition-form" @submit.prevent="submitConditionsDraft">
             <div v-for="key in conditionKeys" :key="key" class="condition-field">
               <div class="condition-label-row">
                 <label :for="`condition-${key}`">{{ key }}</label>
-                <span v-if="isConflicting(key)" class="condition-flag">已冲突</span>
+                <span v-if="isConflicting(key)" class="condition-flag">请确认保留哪一项</span>
               </div>
               <input
                 :id="`condition-${key}`"
@@ -2619,16 +2606,16 @@ onBeforeUnmount(() => {
               >
               <div v-if="isConflicting(key)" :id="`conflict-${key}`" class="condition-conflict">
                 <p class="condition-conflict-line">
-                  <span>你准备提交：</span>
+                  <span>你填写的</span>
                   <strong>{{ conditionDraft[key] }}</strong>
                 </p>
                 <p v-if="serverConditionValue(key) !== undefined" class="condition-conflict-line">
-                  <span>服务端当前值：</span>
+                  <span>已保存的</span>
                   <strong>{{ serverConditionValue(key) }}</strong>
-                  <button type="button" class="condition-adopt" @click="adoptServerValue(key)">采用服务端值</button>
+                  <button type="button" class="condition-adopt" @click="adoptServerValue(key)">用已保存的内容</button>
                 </p>
                 <p v-else class="condition-conflict-line">
-                  <span>服务端已删除此字段，提交会重新加上。</span>
+                  <span>这项条件已在别处移除。保存会把它加回来。</span>
                 </p>
               </div>
               <div v-if="conditionOptions[key]?.length" class="condition-suggestions" role="group" :aria-label="`${key}的常见选项`">
@@ -2647,16 +2634,15 @@ onBeforeUnmount(() => {
 
             <p class="condition-hint">
               {{ hasSavedConditions
-                ? '可以直接输入，也可以从常见选项里挑。提交后以服务端采用的条件版本为准。'
-                : '任选一项填写，留空的条件不会提交。' }}
+                ? '可以自己填写，也可以点选常用答案。'
+                : '至少填写一项。' }}
             </p>
             <p v-if="conditionError" class="condition-error" role="alert">{{ conditionError }}</p>
 
             <footer class="condition-foot">
-              <span class="condition-adopted">当前采用 条件 v{{ snapshot.condition_version }}</span>
               <button type="button" class="condition-cancel" :disabled="submittingConditions" @click="closeConditions()">取消</button>
               <button type="submit" class="condition-submit" :disabled="!conditionDirty || submittingConditions">
-                {{ submittingConditions ? '提交中…' : conditionDirty ? '提交条件' : '条件未变化' }}
+                {{ submittingConditions ? '正在保存…' : conditionDirty ? '保存条件' : '条件未变化' }}
               </button>
             </footer>
           </form>
@@ -3604,7 +3590,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .source-copy { padding: 3px 8px; border: 1px solid #303a36; background: transparent; color: #c8cdc5; font-size: 11px; cursor: pointer; }
 .source-copy:hover { border-color: #d1ff45; color: #d1ff45; }
 .source-no-link { color: #929b94; }
-.source-id { max-width: 42%; margin-left: auto; overflow: hidden; color: #5d6a64; font: 10px 'DM Mono', monospace; white-space: nowrap; text-overflow: ellipsis; }
 
 .focus-provenance { margin: 6px 0 0; color: #a4aea7; font-size: 12px; }
 .source-section, .node-focus-card { scrollbar-width: thin; scrollbar-color: #3d4a45 transparent; }
@@ -3631,7 +3616,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
   .node-focus-card { padding: 16px 16px 18px; max-height: calc(100vh - 24px); }
   .node-focus-card h2 { font-size: 17px; }
   .source-card { padding: 11px 12px 10px; }
-  .source-id { max-width: 100%; margin-left: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3641,19 +3625,13 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 }
 /* A04: 目标与适用条件 */
 .conditions { align-items: stretch; }
-.condition-trigger,
-.condition-version {
+.condition-trigger {
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
-.condition-trigger:hover,
-.condition-version:hover { border-color: #46564e; background: #1f2723; }
-.condition-trigger:focus-visible,
-.condition-version:focus-visible { outline: 2px solid #d1ff45; outline-offset: 2px; }
-.condition-version { display: grid; gap: 1px; min-width: 78px; padding: 7px 11px 8px; border: 1px dashed #3a4a43; border-radius: 4px; background: transparent; color: #929b94; }
-.condition-version span { font-size: 12px; }
-.condition-version strong { color: #d1ff45; font-size: 13px; font-weight: 600; }
+.condition-trigger:hover { border-color: #46564e; background: #1f2723; }
+.condition-trigger:focus-visible { outline: 2px solid #d1ff45; outline-offset: 2px; }
 
 .condition-toast { position: fixed; bottom: 22px; left: 50%; z-index: 70; transform: translateX(-50%); padding: 9px 14px; border: 1px solid #d1ff45; border-radius: 5px; background: #d1ff45; color: #101313; font-size: 13px; font-weight: 600; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
 
@@ -3661,7 +3639,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .condition-sheet { position: relative; width: min(520px, 100%); max-height: calc(100vh - 40px); overflow: auto; padding: 22px 24px 20px; border: 1px solid #394740; border-radius: 10px; background: #171c1b; box-shadow: 0 30px 80px rgba(0, 0, 0, .55); animation: condition-rise .24s cubic-bezier(.2, .8, .2, 1) both; }
 .condition-sheet:focus { outline: none; }
 .condition-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.condition-eyebrow { margin: 0; color: #929b94; font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
 .condition-head h2 { margin: 6px 0 0; color: #e9e8de; font-size: 21px; line-height: 1.3; }
 .condition-close { flex: none; width: 30px; height: 30px; padding: 0; border: 1px solid #37443e; border-radius: 4px; background: transparent; color: #e9e8de; font-size: 18px; line-height: 1; cursor: pointer; }
 .condition-close:hover { background: #1f2723; }
@@ -3693,8 +3670,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .condition-suggestion:disabled { opacity: .5; cursor: not-allowed; }
 .condition-hint { margin: 0; color: #7c877f; font-size: 12px; line-height: 1.55; }
 .condition-error { margin: 0; padding: 8px 10px; border: 1px solid #7a3a33; border-radius: 4px; background: #2a1715; color: #ff977c; font-size: 12px; line-height: 1.5; }
-.condition-foot { display: flex; align-items: center; gap: 10px; margin-top: 4px; padding-top: 14px; border-top: 1px solid #2b3631; }
-.condition-adopted { margin-right: auto; color: #929b94; font-size: 12px; font-variant-numeric: tabular-nums; }
+.condition-foot { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 4px; padding-top: 14px; border-top: 1px solid #2b3631; }
 .condition-cancel, .condition-submit { min-height: 36px; padding: 0 14px; border-radius: 5px; font: inherit; font-size: 13px; cursor: pointer; }
 .condition-cancel { border: 1px solid #37443e; background: transparent; color: #e9e8de; }
 .condition-cancel:hover:not(:disabled) { background: #1f2723; }
@@ -3711,7 +3687,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
   .condition-sheet { padding: 18px 16px 16px; }
   .condition-head h2 { font-size: 18px; }
   .condition-foot { flex-wrap: wrap; }
-  .condition-adopted { flex-basis: 100%; margin-right: 0; }
   .condition-cancel, .condition-submit { flex: 1; }
   .condition-toast { right: 12px; bottom: 12px; left: 12px; transform: none; text-align: center; }
 }
@@ -3846,11 +3821,13 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
   border: 1px solid #4a4a33;
   border-radius: 4px;
   background: transparent;
-  color: #8c8a6a;
+  color: #e3c46a;
   font: inherit;
   font-size: 11px;
-  cursor: not-allowed;
+  cursor: pointer;
 }
+.dialogue-goal-button:hover:not(:disabled) { border-color: #e3c46a; }
+.dialogue-goal-button:disabled { opacity: .55; cursor: not-allowed; }
 
 .dialogue-form {
   display: flex;
@@ -3948,8 +3925,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
   font-size: 12px;
 }
 .delta-badge { padding: 1px 6px; background: #d1ff45; color: #101313; font-weight: 700; letter-spacing: 0.08em; }
-.delta-reason { color: #9aa8a0; }
-.delta-reason::before { content: '·'; margin-right: 6px; }
 .delta-dismiss { margin-left: auto; padding: 0 4px; border: 0; background: none; color: #9aa8a0; font-size: 15px; line-height: 1; cursor: pointer; }
 .delta-dismiss:hover { color: #e9e8de; }
 
@@ -3990,7 +3965,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .task-bar.is-indeterminate { background-image: linear-gradient(90deg, transparent 45%, #d1ff45 50%, transparent 55%); background-size: 300% 100%; animation: task-bar-run 1.6s linear infinite; }
 .task-bar.is-indeterminate i { display: none; }
 @keyframes task-bar-run { from { background-position: 100% 0; } to { background-position: 0% 0; } }
-.task-progress-text { margin: 0; color: #e9e8de; font-size: 12px; line-height: 1.5; }
 .task-hint, .task-form-note { margin: 0; color: #929b94; font-size: 11px; line-height: 1.5; }
 .task-result-main { margin: 0; color: #e9e8de; font-size: 12px; line-height: 1.6; }
 .task-result-main b { color: #d1ff45; font-weight: 600; }
@@ -4103,7 +4077,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 
 /* B4: a 1px dashed border snaps badly under fractional zoom; use a solid edge
    plus an inset ring so the block keeps the same visual weight at any scale. */
-.condition-version { border: 1px solid #3a4a43; box-shadow: inset 0 0 0 1px #2a3531; }
 .condition-suggestion.is-server { border-style: solid; border-color: #e3c46a; box-shadow: inset 0 0 0 1px rgba(227, 196, 106, .32); }
 
 /* B8: fold an over-long single column instead of scrolling past card after card. */
@@ -4175,7 +4148,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .condition-summary:hover { border-color: #46564e; background: #1b2320; }
 .condition-summary:focus-visible { outline: 2px solid #d1ff45; outline-offset: 2px; }
 .condition-summary:disabled { opacity: .6; cursor: not-allowed; }
-.condition-summary .condition-version { display: inline; padding: 0; border: 0; background: none; box-shadow: none; color: #d1ff45; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .condition-summary .condition-values { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #929b94; }
 .condition-summary .condition-caret { color: #6f7a72; font-size: 10px; }
 .condition-hint { margin: 0 0 14px; font-size: 12px; line-height: 1.5; color: #7c877f; }
@@ -4230,7 +4202,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #d1f
 .empty-example:hover { border-color: #d1ff45; color: #e9e8de; }
 .empty-example:disabled { cursor: default; opacity: .5; }
 .empty-example:disabled:hover { border-color: #2f3a35; color: #d8d7cd; }
-.empty-note { margin: 18px 0 0; font-size: 11px; color: #6f7a72; }
 @media (max-width: 700px) {
   .empty-start { margin-top: 20px; padding: 22px 18px 24px; }
   .empty-start h1 { font-size: 22px; }

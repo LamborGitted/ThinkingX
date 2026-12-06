@@ -4,17 +4,9 @@ type Exploration = components['schemas']['Exploration']
 
 /** 提交条件时遇到的地图或条件版本冲突。 */
 export class ConditionConflictError extends Error {
-  constructor(readonly detail = '', readonly kind: 'condition_version' | 'graph_version' = 'condition_version') {
-    super(detail || (kind === 'graph_version' ? '地图已更新，请重新载入探索' : '条件版本已更新，请重新载入探索'))
+  constructor(readonly kind: 'condition_version' | 'graph_version' = 'condition_version') {
+    super(kind)
     this.name = 'ConditionConflictError'
-  }
-}
-
-/** 其它提交失败，保留原始状态码方便排查。 */
-export class ConditionRequestError extends Error {
-  constructor(readonly status: number, readonly detail = '') {
-    super(detail || `condition request failed: ${status}`)
-    this.name = 'ConditionRequestError'
   }
 }
 
@@ -48,20 +40,10 @@ async function postConditions(explorationId: string, payload: ConditionPayload):
   })
   if (response.status === 409) {
     const kind = response.headers.get('X-Prism-Conflict') === 'graph_version' ? 'graph_version' : 'condition_version'
-    throw new ConditionConflictError(await errorDetail(response), kind)
+    throw new ConditionConflictError(kind)
   }
-  if (!response.ok) throw new ConditionRequestError(response.status, await errorDetail(response))
+  if (!response.ok) throw new Error(`Condition update failed: HTTP ${response.status}`)
   return (await response.json()) as Exploration
-}
-
-async function errorDetail(response: Response): Promise<string> {
-  try {
-    const body = await response.json() as { detail?: unknown }
-    if (typeof body.detail === 'string') return body.detail
-  } catch {
-    // Non-JSON error bodies fall back to the caller's wording.
-  }
-  return ''
 }
 
 /**

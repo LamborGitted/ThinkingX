@@ -23,18 +23,18 @@ test('condition edits keep their opening version and survive a polled conflict',
     await route.fulfill({ json: state })
   })
   await page.goto('/?exploration=' + initial.id)
-  await page.locator('.condition-version').click()
+  await page.locator('.condition-summary').click()
   await page.getByLabel('学习目标', { exact: true }).fill('长期掌握')
   state = remote
-  await expect(page.locator('.condition-adopted')).toContainText('v3')
+  await expect(page.locator('.condition-summary')).toContainText('通过考试')
   await page.locator('.condition-submit').click()
   await expect.poll(() => submissions[0]?.base_condition_version).toBe(2)
   await expect(page.locator('.condition-error')).toBeVisible()
-  await expect(page.getByText('服务端当前值：通过考试')).toBeVisible()
+  await expect(page.locator('.condition-conflict').getByText('通过考试', { exact: true })).toBeVisible()
   await expect(page.getByLabel('学习目标', { exact: true })).toHaveValue('长期掌握')
   await expect(page.getByLabel('使用方式', { exact: true })).toHaveValue('和同学讨论')
   await page.locator('.condition-submit').click()
-  await expect(page.locator('.condition-version')).toContainText('v4')
+  await expect(page.locator('.condition-summary')).toContainText('长期掌握')
   expect(submissions[1]).toEqual({ base_condition_version: 3,
     conditions: { 学习目标: '长期掌握', 使用方式: '和同学讨论' } })
 })
@@ -118,16 +118,51 @@ test('same question asks before starting a new exploration, and keeps conditions
   expect(posts[0].conditions).toEqual(initial.conditions)
 })
 
-test('dialogue 502 is explained as a citation check and the draft is kept', async ({ page }) => {
-  const initial = { ...structuredClone(example), task: null }
+for (const { label, detail, expected } of [
+  { label: '一般失败', detail: '模型请求失败（HTTP 502）', expected: '这次没能完成提问。可以用原问题重试。' },
+  { label: '引用错误', detail: '对话引擎返回的引用编号或原句与材料不符', expected: '没能核对回答中的引用。' },
+]) {
+  test(`对话失败显示易懂的提示并保留草稿（${label}）`, async ({ page }) => {
+    const initial = { ...structuredClone(example), task: null }
+    const base = '/api/v1/explorations/' + initial.id
+    await page.route('**' + base, route => route.fulfill({ json: initial }))
+    await page.route('**' + base + '/dialogues', route =>
+      route.fulfill({ status: 502, json: { detail } }))
+    await page.goto('/?exploration=' + initial.id)
+    await page.locator('.dialogue-form input').fill('这条在什么条件下不成立？')
+    await page.getByRole('button', { name: '问这条' }).click()
+    const error = page.locator('.dialogue-error')
+    await expect(error).toContainText(expected)
+    await expect(error).not.toContainText(detail)
+    await expect(page.locator('.dialogue-form input')).toHaveValue('这条在什么条件下不成立？')
+    await expect(page.getByRole('button', { name: '用原问题重试' })).toBeVisible()
+  })
+}
+
+test('对话建议可以填到查找框，用户确认前不发起查找', async ({ page }) => {
+  const initial = structuredClone(example)
+  const sourcePoint = initial.nodes.find(node => node.basis === 'source')!
+  const query = '错题复盘有哪些方法？'
+  const snapshot = {
+    ...initial,
+    task: null,
+    dialogues: [{
+      id: 'saved-turn',
+      request: { node_id: sourcePoint.id, message: query, condition_version: initial.condition_version },
+      response: { reply: '可以继续找一些资料。', intent: 'research', citations: [], research_goal: query },
+    }],
+  }
   const base = '/api/v1/explorations/' + initial.id
-  await page.route('**' + base, route => route.fulfill({ json: initial }))
-  await page.route('**' + base + '/dialogues', route =>
-    route.fulfill({ status: 502, json: { detail: '模型输出连续两次校验失败' } }))
+  await page.route('**' + base, route => route.fulfill({ json: snapshot }))
+  let starts = 0
+  await page.route('**' + base + '/tasks', route => {
+    starts += 1
+    return route.fulfill({ status: 202, json: snapshot })
+  })
   await page.goto('/?exploration=' + initial.id)
-  await page.locator('.dialogue-form input').fill('这条在什么条件下不成立？')
-  await page.getByRole('button', { name: '问这条' }).click()
-  await expect(page.locator('.dialogue-error')).toContainText('没有通过引用校验')
-  await expect(page.locator('.dialogue-form input')).toHaveValue('这条在什么条件下不成立？')
-  await expect(page.getByRole('button', { name: '用原问题重试' })).toBeVisible()
+  await page.getByRole('button', { name: '填到查找框' }).click()
+  const input = page.getByRole('textbox', { name: '补查问题' })
+  await expect(input).toHaveValue(query)
+  await expect(input).toBeFocused()
+  expect(starts).toBe(0)
 })

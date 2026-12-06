@@ -61,31 +61,32 @@ test('六步验收：输入 → 地图 → 来源 → 条件 → 追问 → 补�
 
   const c1 = page.locator('.node-shell').filter({ hasText: '这位学习者在完成题目后用提示复盘。' })
 
-  await test.step('3 点观点追溯原文', async () => {
+  await test.step('3 查看材料依据', async () => {
     await c1.locator('.map-node').click()
-    await expect(page.locator('.detail-panel')).toContainText('来源概括：作者原话被压缩成一句')
-    note('3 点观点追溯原文', 'copy', '详情先说明「来源概括：作者原话被压缩成一句」')
+    await expect(page.locator('.detail-panel')).toContainText('这条观点是根据材料概括的')
+    note('3 查看材料依据', 'copy', '详情先说明「这条观点是根据材料概括的」')
     await expect(page.locator('.source-card')).toHaveCount(1)
     await expect(page.locator('.source-title')).toHaveText('解题后的复盘')
     await expect(page.locator('.source-author')).toContainText('未提供')
-    await expect(page.locator('.source-no-link')).toContainText('这份样例没有附原文链接')
-    await expect(page.locator('.source-scope-note')).toContainText('不是全文')
-    note('3 点观点追溯原文', 'copy', '来源卡显示标题、作者缺失提示、无链接说明和摘录范围边界')
+    await expect(page.locator('.source-no-link')).toContainText('这份材料没有来源链接')
+    await expect(page.locator('.source-card')).not.toContainText('fixture:notes-01')
+    await expect(page.locator('.source-scope-note')).toContainText('这里只展示摘录')
+    note('3 查看材料依据', 'copy', '来源卡显示标题、作者缺失提示、无链接说明和摘录范围')
     await shot(page, 'step-3-sources')
   })
 
   await test.step('4 改变条件', async () => {
-    await page.locator('.condition-version').click()
+    await page.locator('.condition-summary').click()
     const sheet = page.locator('.condition-sheet')
     await expect(sheet).toBeVisible()
     await sheet.locator('.condition-suggestion', { hasText: '理解概念' }).click()
     await expect(sheet.locator('input').first()).toHaveValue('理解概念')
     await sheet.locator('.condition-submit').click()
     await expect(sheet).toBeHidden()
-    await expect(page.locator('.condition-version')).toContainText('v3')
-    await expect(page.locator('.condition-toast')).toContainText('条件 v3 已采用')
-    note('4 改变条件', 'copy', '提交后 toast「条件 v3 已采用，之后的补查按新条件进行。」')
-    note('4 改变条件', 'button', '条件面板：预设 chip + 「提交条件」')
+    await expect(page.locator('.condition-summary')).toContainText('理解概念')
+    await expect(page.locator('.condition-toast')).toContainText('条件已保存')
+    note('4 改变条件', 'copy', '条件已保存。下次查找材料时会使用新条件。')
+    note('4 改变条件', 'button', '选择常用答案后点「保存条件」')
     await shot(page, 'step-4-conditions')
   })
 
