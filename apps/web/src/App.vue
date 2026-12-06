@@ -4,6 +4,7 @@ import { gsap } from 'gsap'
 import { Draggable } from 'gsap/Draggable'
 import { InertiaPlugin } from 'gsap/InertiaPlugin'
 import type { components } from './api.generated'
+import prismIcon from './assets/prism-icon.png'
 import SourceCard from './components/SourceCard.vue'
 import NextStepCard from './components/NextStepCard.vue'
 import TourCard from './components/TourCard.vue'
@@ -1958,12 +1959,7 @@ onBeforeUnmount(() => {
   <main class="app-shell">
     <header class="topbar">
       <a class="brand" href="#workspace" aria-label="Prism 认知棱镜工作区">
-        <span class="brand-icon" aria-hidden="true">
-          <svg class="prism-mark" viewBox="0 0 48 48" focusable="false">
-            <path d="M24 6 8 35 24 43 40 35Z" />
-            <path d="M24 6v37M8 35l16-9 16 9" />
-          </svg>
-        </span>
+        <img class="brand-icon" :src="prismIcon" alt="" width="48" height="48">
         <span>Prism <small>认知棱镜</small></span>
       </a>
       <div class="topbar-actions">
@@ -2722,8 +2718,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid 
 }
 
 .brand small { margin-left: 5px; color: #56685f; font-size: 13px; font-weight: 500; }
-.prism-mark { width: 40px; height: 34px; flex: none; display: block; overflow: visible; }
-.prism-mark path { fill: none; stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round; }
+.brand-icon { width: 48px; height: 48px; flex: none; display: block; }
 .prism-back { fill: #1a2622; stroke: #8eaaa0; }
 .prism-front { fill: #202c28; stroke: var(--source); }
 .prism-edge { fill: none; stroke: #8eaaa0; }
@@ -3090,9 +3085,6 @@ body { color: #17233b; background: #f3f5f9; }
 .app-shell { padding: 0 42px 34px; }
 .topbar { min-height: 78px; border-color: #dce2eb; }
 .brand { gap: 14px; color: #18243b; }
-.brand-icon { width: 48px; height: 48px; flex: none; display: grid; place-items: center; border-radius: 14px; background: #142139; }
-.prism-mark { width: 38px; height: 38px; overflow: visible; }
-.prism-mark path { fill: none; stroke: #83e5d2; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .brand > span:last-child { font-family: 'DM Sans', 'Microsoft YaHei', sans-serif; font-size: 17px; }
 .brand small, .workspace-context, .quiet-button { color: #68768e; }
 .context-dot { background: #67d8c1; }
@@ -3194,8 +3186,6 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline-color: #8fa
 @media (max-width: 700px) {
   .app-shell { padding-right: 14px; padding-left: 14px; }
   .topbar { min-height: 68px; }
-  .brand-icon { width: 42px; height: 42px; border-radius: 12px; }
-  .prism-mark { width: 34px; height: 34px; }
   .workspace-context { display: none; }
   .question-bar { align-items: flex-start; }
   .question-form { align-items: flex-start; flex-direction: column; }
@@ -3236,9 +3226,6 @@ body { color: #e9e8de; background: #101313; }
 .app-shell { padding: 0 28px 24px; }
 .topbar { min-height: 64px; border-color: #303a36; }
 .brand { gap: 11px; color: #e9e8de; }
-.brand-icon { width: 48px; height: 48px; flex: none; display: grid; place-items: center; border: 1px solid #35454c; border-radius: 12px; background: #142139; }
-.prism-mark { width: 38px; height: 38px; overflow: visible; }
-.prism-mark path { fill: none; stroke: #83e5d2; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .brand small, .workspace-context, .quiet-button { color: #929b94; }
 .context-dot { background: #d1ff45; }
 .quiet-button { border-color: transparent; border-radius: 4px; }
